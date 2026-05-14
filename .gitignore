@@ -1,0 +1,23 @@
+# User Secrets
+.env
+.env*
+*.db
+credentials.json
+
+# .NET
+bin/
+obj/
+*.user
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+
+# Node / Frontend
+node_modules/
+dist/
+.DS_Store
+
+# Logs
+*.log
+logs/

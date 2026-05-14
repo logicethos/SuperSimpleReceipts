@@ -1,0 +1,6 @@
+@SuperSimpleReceipts.Api_HostAddress = http://localhost:5270
+
+GET {{SuperSimpleReceipts.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
