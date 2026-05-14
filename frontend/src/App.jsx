@@ -22,7 +22,27 @@ function App() {
   const [currentInvoice, setCurrentInvoice] = useState(null);
   const [formData, setFormData] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [status, setStatus] = useState({ type: '', message: '' });
+  const [status, setStatus] = useState(null); // { type, message }
+  const [isFading, setIsFading] = useState(false);
+
+  useEffect(() => {
+    if (status) {
+      setIsFading(false);
+      const fadeTimer = setTimeout(() => {
+        setIsFading(true);
+      }, 2700); // Start fade slightly before removal
+
+      const removeTimer = setTimeout(() => {
+        setStatus(null);
+        setIsFading(false);
+      }, 3000);
+
+      return () => {
+        clearTimeout(fadeTimer);
+        clearTimeout(removeTimer);
+      };
+    }
+  }, [status]);
   const [showSettings, setShowSettings] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
@@ -1318,14 +1338,12 @@ function App() {
       )}
 
       {/* STATUS SYSTEM */}
-      {status.message && (
-        <div className={`fixed bottom-10 left-1/2 -translate-x-1/2 px-10 py-5 flex items-center gap-6 text-sm font-black uppercase tracking-widest z-50 rounded-[2rem] shadow-2xl border ${status.type === 'success' ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-rose-600 text-white border-rose-400'} animate-in slide-in-from-bottom-10 fade-in duration-500`}>
+      {status && status.message && (
+        <div className={`fixed bottom-10 left-1/2 -translate-x-1/2 px-10 py-5 flex items-center gap-6 text-sm font-black uppercase tracking-widest z-50 rounded-[2rem] shadow-2xl border ${status.type === 'success' ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-rose-600 text-white border-rose-400'} animate-in slide-in-from-bottom-10 fade-in transition-all duration-300 ${isFading ? 'opacity-0 translate-y-10 scale-95' : 'opacity-100 scale-100'}`}>
           <div className="flex items-center gap-4">
             {status.type === 'success' ? <CheckCircle size={24} /> : <AlertCircle size={24} />}
             {status.message}
           </div>
-          <div className="h-6 w-px bg-white/20"></div>
-          <button onClick={() => setStatus({message:''})} className="bg-white/20 px-5 py-2 rounded-full hover:bg-white/30 transition-colors">Dismiss</button>
         </div>
       )}
     </div>

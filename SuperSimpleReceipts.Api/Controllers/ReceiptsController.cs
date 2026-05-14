@@ -214,7 +214,7 @@ namespace SuperSimpleReceipts.Api.Controllers
                         }
                     }
 
-                    existingItem.ExtractedData = JsonConvert.SerializeObject(result);
+                    existingItem.ExtractedData = JsonConvert.SerializeObject(NormalizeExtraction(result, fHash, filename, existingItem.Id));
                     await _db.SaveChangesAsync();
                     Console.WriteLine("✅ API: Extraction complete and saved to Inbox.");
                 }
@@ -228,6 +228,51 @@ namespace SuperSimpleReceipts.Api.Controllers
                 Console.WriteLine($"❌ API: Analysis failed: {e.Message}");
                 return Ok(new { error = e.Message });
             }
+        }
+
+        private dynamic NormalizeExtraction(dynamic rawData, string fileHash = null, string filename = null, string inboxId = null)
+        {
+            var jobj = rawData as JObject;
+            if (jobj == null) return rawData;
+
+            if (fileHash != null) jobj["file_hash"] = fileHash;
+            if (filename != null) jobj["filename"] = filename;
+            if (inboxId != null) jobj["id"] = inboxId;
+
+            // Ensure line_items exists and is populated
+            var lines = jobj["line_items"] as JArray;
+            if (lines == null || lines.Count == 0)
+            {
+                var net = jobj["net_total"] ?? jobj["total"] ?? 0;
+                var desc = jobj["description"] ?? "Total Amount";
+                var nominal = jobj["nominal_code_id"] ?? 5000;
+                
+                jobj["line_items"] = new JArray(new JObject {
+                    ["description"] = desc,
+                    ["unit_net"] = net,
+                    ["vat_rate_id"] = 1,
+                    ["nominal_code_id"] = nominal
+                });
+            }
+            else
+            {
+                // Ensure all lines have unit_net. If missing, try to lift from top level for the first line
+                var firstLine = lines[0] as JObject;
+                if (firstLine != null && (firstLine["unit_net"] == null || (decimal)firstLine["unit_net"] == 0))
+                {
+                    firstLine["unit_net"] = jobj["net_total"] ?? jobj["total"] ?? 0;
+                }
+            }
+
+            // Ensure top level net_total is set for legacy frontend parts
+            if (jobj["net_total"] == null || (decimal)jobj["net_total"] == 0)
+            {
+                if (jobj["line_items"] != null && ((JArray)jobj["line_items"]).Count > 0) {
+                    jobj["net_total"] = jobj["line_items"][0]["unit_net"];
+                }
+            }
+
+            return jobj;
         }
 
         private string GetFileHash(byte[] bytes)
@@ -317,6 +362,19 @@ namespace SuperSimpleReceipts.Api.Controllers
                     Console.WriteLine("✅ API: Receipt accepted by KashFlow. Processing persistence...");
                     string fHash = (string)request.file_hash;
                     string filename = (string)request.filename;
+                    string inboxId = (string)request.inbox_id;
+
+                    // Recovery if frontend didn't have hash (older cached items)
+                    if (string.IsNullOrEmpty(fHash) && !string.IsNullOrEmpty(inboxId))
+                    {
+                        var item = await _db.InboxItems.FindAsync(inboxId);
+                        if (item != null)
+                        {
+                            fHash = item.FileHash;
+                            if (string.IsNullOrEmpty(filename)) filename = item.Filename;
+                        }
+                    }
+
                     int sId = (int)(invoice.supplier_id ?? invoice.SupplierID);
                     string sName = (string)invoice.supplier_name;
                     string extJson = JsonConvert.SerializeObject(invoice);
@@ -324,7 +382,9 @@ namespace SuperSimpleReceipts.Api.Controllers
                     string userDesc = (lines != null && lines.Count > 0) ? (string)(lines[0]["description"] ?? lines[0]["Description"]) : "No description";
                     int nominalId = (lines != null && lines.Count > 0) ? (int)(lines[0]["nominal_code_id"] ?? lines[0]["ChargeType"] ?? 5000) : 5000;
 
-                    Console.WriteLine("💾 API: Saving processed record...");
+                    Console.WriteLine($"💾 API: Saving processed record for hash: {fHash}...");
+                    if (string.IsNullOrEmpty(fHash)) throw new Exception("Critical: File hash missing, cannot save to processed history.");
+
                     var existingRecord = await _db.ProcessedInvoices.FindAsync(fHash);
                     if (existingRecord != null)
                     {
@@ -370,7 +430,6 @@ namespace SuperSimpleReceipts.Api.Controllers
                         });
                     }
 
-                    string inboxId = (string)request.inbox_id;
                     if (!string.IsNullOrEmpty(inboxId)) {
                         Console.WriteLine($"🗑️ API: Removing {inboxId} from inbox queue...");
                         var item = await _db.InboxItems.FindAsync(inboxId);
