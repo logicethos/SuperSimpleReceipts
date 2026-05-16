@@ -6,26 +6,78 @@ using System.Threading.Tasks;
 using Newtonsoft.Json;
 using System.Linq;
 using Microsoft.Extensions.Configuration;
+using SuperSimpleReceipts.Api.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace SuperSimpleReceipts.Api.Services
 {
     public class AiProcessor
     {
-        private readonly string _apiKey;
         private readonly HttpClient _httpClient;
-        private const string GeminiUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+        private readonly AppDbContext _db;
 
-        public AiProcessor(IConfiguration configuration)
+        public AiProcessor(AppDbContext db)
         {
-            _apiKey = configuration["GEMINI_API_KEY"] ?? throw new ArgumentNullException("GEMINI_API_KEY is missing");
+            _db = db;
             _httpClient = new HttpClient();
         }
 
-        public async Task<dynamic> ExtractDataAsync(byte[] fileBytes, string filename, string mimeType, string promptInstructions)
+        private async Task<AiModelConfig> GetModelAsync(int? modelId)
+        {
+            if (modelId.HasValue && modelId > 0)
+            {
+                var specificModel = await _db.AiModels.FindAsync(modelId.Value);
+                if (specificModel != null) return specificModel;
+            }
+
+            var model = await _db.AiModels.FirstOrDefaultAsync(m => m.IsDefault);
+            if (model == null)
+            {
+                // Fallback to a hardcoded Google default if DB is empty
+                model = new AiModelConfig
+                {
+                    ProviderName = "Google",
+                    ModelName = "gemini-1.5-flash",
+                    HostUrl = "https://generativelanguage.googleapis.com",
+                    ApiKey = Environment.GetEnvironmentVariable("GEMINI_API_KEY") ?? ""
+                };
+            }
+            return model;
+        }
+
+        public async Task<dynamic> ExtractDataAsync(byte[] fileBytes, string filename, string mimeType, string promptInstructions, int? modelId = null)
         {
             var startTime = DateTime.UtcNow;
-            Console.WriteLine($"🤖 AI: Starting extraction for {filename} ({fileBytes.Length} bytes)...");
+            var config = await GetModelAsync(modelId);
             
+            Console.WriteLine($"🤖 AI: Using {config.ProviderName} ({config.ModelName}) for {filename}...");
+
+            if (config.ProviderName.Equals("Google", StringComparison.OrdinalIgnoreCase))
+            {
+                return await CallGoogleAsync(fileBytes, mimeType, promptInstructions, config, startTime);
+            }
+            else
+            {
+                // OpenAI / Grok / Anthropic style chat completions
+                return await CallChatCompletionAsync(fileBytes, mimeType, promptInstructions, config, startTime);
+            }
+        }
+
+        private async Task<dynamic> CallGoogleAsync(byte[] fileBytes, string mimeType, string promptInstructions, AiModelConfig config, DateTime startTime)
+        {
+            // Smart URL construction: check if HostUrl already contains the model name or version
+            var url = config.HostUrl.TrimEnd('/');
+            if (!url.Contains("/models/") && !url.Contains(config.ModelName))
+            {
+                url = $"{url}/v1beta/models/{config.ModelName}:generateContent";
+            }
+            else if (!url.EndsWith(":generateContent"))
+            {
+                url = $"{url}:generateContent";
+            }
+            
+            url = $"{url}?key={config.ApiKey}";
+
             var requestBody = new
             {
                 contents = new[]
@@ -41,40 +93,80 @@ namespace SuperSimpleReceipts.Api.Services
                 }
             };
 
-            var jsonRequest = JsonConvert.SerializeObject(requestBody);
-            var content = new StringContent(jsonRequest, Encoding.UTF8, "application/json");
-
-            var response = await _httpClient.PostAsync($"{GeminiUrl}?key={_apiKey}", content);
+            var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
+            var response = await _httpClient.PostAsync(url, content);
             var responseString = await response.Content.ReadAsStringAsync();
 
             if (!response.IsSuccessStatusCode)
+                throw new Exception($"AI Error ({config.ProviderName}): {response.StatusCode}\n{responseString}");
+
+            var res = JsonConvert.DeserializeObject<dynamic>(responseString);
+            string jsonText = res?.candidates[0]?.content?.parts[0]?.text;
+            
+            return ProcessResponse(jsonText, res?.usageMetadata, startTime, config);
+        }
+
+        private async Task<dynamic> CallChatCompletionAsync(byte[] fileBytes, string mimeType, string promptInstructions, AiModelConfig config, DateTime startTime)
+        {
+            if (mimeType.Contains("pdf", StringComparison.OrdinalIgnoreCase))
             {
-                Console.WriteLine($"❌ AI: Gemini API Error: {response.StatusCode}");
-                throw new Exception($"Gemini AI Error: {response.StatusCode}\n{responseString}");
+                throw new Exception($"{config.ProviderName} ({config.ModelName}) does not support PDF files. Only Google Gemini models support direct PDF extraction. Please use a Gemini model or upload an image (JPG/PNG).");
             }
 
-            var geminiResponse = JsonConvert.DeserializeObject<dynamic>(responseString);
-            string jsonText = geminiResponse?.candidates[0]?.content?.parts[0]?.text;
+            var url = config.HostUrl.TrimEnd('/');
+            if (!url.EndsWith("/chat/completions"))
+            {
+                url = $"{url}/chat/completions";
+            }
+
+            _httpClient.DefaultRequestHeaders.Clear();
+            _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", config.ApiKey);
+
+            var messages = new List<object>();
             
-            Console.WriteLine("🤖 AI: Received response from Gemini.");
+            messages.Add(new { role = "user", content = new dynamic[] {
+                new { type = "text", text = promptInstructions },
+                new { type = "image_url", image_url = new { url = $"data:{mimeType};base64,{Convert.ToBase64String(fileBytes)}" } }
+            }});
+
+            var requestBody = new Dictionary<string, object>
+            {
+                { "model", config.ModelName },
+                { "messages", messages }
+            };
+
+            if (!config.UseReasoning)
+            {
+                requestBody["response_format"] = new { type = "json_object" };
+            }
+
+            var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
+            var response = await _httpClient.PostAsync(url, content);
+            var responseString = await response.Content.ReadAsStringAsync();
+
+            if (!response.IsSuccessStatusCode)
+                throw new Exception($"AI Error ({config.ProviderName}): {response.StatusCode}\n{responseString}");
+
+            var res = JsonConvert.DeserializeObject<dynamic>(responseString);
+            string jsonText = res?.choices[0]?.message?.content;
             
-            // Clean markdown if present
+            return ProcessResponse(jsonText, res?.usage, startTime, config);
+        }
+
+        private dynamic ProcessResponse(string jsonText, dynamic usage, DateTime startTime, AiModelConfig config)
+        {
             jsonText = jsonText?.Replace("```json", "").Replace("```", "").Trim();
-            
             var data = JsonConvert.DeserializeObject<dynamic>(jsonText);
             
-            // Stats - Use Dictionary instead of Anonymous Type to prevent serialization errors
             var duration = Math.Round((DateTime.UtcNow - startTime).TotalSeconds, 2);
-            var usage = geminiResponse?.usageMetadata;
-
             var stats = new Dictionary<string, object>
             {
                 { "processing_time", duration },
-                { "input_tokens", (long)(usage?.promptTokenCount ?? 0) },
-                { "output_tokens", (long)(usage?.candidatesTokenCount ?? 0) }
+                { "input_tokens", (long)(usage?.prompt_tokens ?? usage?.promptTokenCount ?? 0) },
+                { "output_tokens", (long)(usage?.completion_tokens ?? usage?.candidatesTokenCount ?? 0) },
+                { "provider", config.ProviderName },
+                { "model", config.ModelName }
             };
-
-            Console.WriteLine($"🤖 AI: Extraction complete in {duration}s. Tokens: {stats["input_tokens"]}/{stats["output_tokens"]}");
 
             if (data is Newtonsoft.Json.Linq.JObject jobj)
             {

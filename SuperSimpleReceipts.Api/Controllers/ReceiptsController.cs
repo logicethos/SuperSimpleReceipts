@@ -19,165 +19,85 @@ namespace SuperSimpleReceipts.Api.Controllers
         private readonly AppDbContext _db;
         private readonly KashFlowClient _kf;
         private readonly AiProcessor _ai;
+        private readonly GoogleDriveService _gdrive;
 
-        public ReceiptsController(AppDbContext db, KashFlowClient kf, AiProcessor ai)
+        public ReceiptsController(AppDbContext db, KashFlowClient kf, AiProcessor ai, GoogleDriveService gdrive)
         {
             _db = db;
             _kf = kf;
             _ai = ai;
+            _gdrive = gdrive;
         }
 
         [HttpGet("metadata")]
         public async Task<IActionResult> GetMetadata()
         {
-            try {
-                Console.WriteLine("📡 API: Fetching metadata from KashFlow...");
-                var suppliers = await _kf.GetSuppliersAsync();
-                var nominals = await _kf.GetNominalCodesAsync();
-                var vatRates = await _kf.GetVATRatesAsync();
-                var currencies = await _kf.GetCurrenciesAsync();
+            Console.WriteLine("📡 API: Fetching metadata...");
+            var suppliers = await _kf.GetSuppliersAsync();
+            var nominals = await _kf.GetNominalCodesAsync();
+            var vatRates = await _kf.GetVATRatesAsync();
+            var currencies = await _kf.GetCurrenciesAsync();
 
-                var supplierList = new List<object>();
-                foreach (var s in suppliers)
-                {
-                    int sId = (int)s.SupplierID;
-                    var learned = await _db.SupplierDefaults.FirstOrDefaultAsync(sd => sd.SupplierId == sId);
-                    supplierList.Add(new {
-                        id = sId,
-                        name = (string)s.Name,
-                        code = (string)s.Code,
-                        nominal_id = learned?.DefaultNominalId ?? (int)s.DefaultNominalCode,
-                        default_description = learned?.DefaultDescription
-                    });
-                }
-
-                Console.WriteLine($"✅ API: Metadata loaded: {supplierList.Count} suppliers, {nominals.Count} nominals.");
-                return Ok(new {
-                    suppliers = supplierList,
-                    nominals = nominals.Select(n => new { id = (int)n.ID, name = (string)n.Name, code = (string)n.Code }).ToList(),
-                    vat_rates = vatRates.Select(r => new { id = (int)r.ID, name = (string)r.Name, rate = (decimal)r.Rate }).ToList(),
-                    currencies = currencies.Select(c => new { id = (int)c.Id, code = (string)c.Code, name = (string)c.Name }).ToList()
-                });
-            } catch (Exception e) {
-                Console.WriteLine($"❌ API: Metadata Error: {e.Message}");
-                return StatusCode(500, new { error = e.Message });
-            }
+            return Ok(new { 
+                suppliers = suppliers.Select(s => new { id = (int)s.SupplierID, name = (string)s.Name, code = (string)s.Code }),
+                nominals = nominals.Select(n => new { id = (int)n.ID, name = (string)n.Name, code = (string)n.Code }),
+                vat_rates = vatRates.Select(v => new { id = (int)v.ID, name = (string)v.Name, rate = (decimal)v.Rate }),
+                currencies = currencies.Select(c => new { id = (int)c.ID, name = (string)c.Name, code = (string)c.Code })
+            });
         }
 
         [HttpGet("inbox")]
         public async Task<IActionResult> GetInbox()
         {
-            Console.WriteLine("📥 API: Fetching inbox items...");
+            Console.WriteLine("📥 API: Fetching inbox...");
             var items = await _db.InboxItems.OrderByDescending(i => i.DateAdded).ToListAsync();
             return Ok(items.Select(i => new {
                 id = i.Id,
                 filename = i.Filename,
                 data = i.Data,
                 mimeType = i.MimeType,
-                date = i.DateAdded.ToString("o"),
-                hash = i.FileHash,
-                extracted_data = i.ExtractedData != null ? JsonConvert.DeserializeObject<dynamic>(i.ExtractedData) : null
+                date = i.DateAdded,
+                file_hash = i.FileHash,
+                extracted_data = !string.IsNullOrEmpty(i.ExtractedData) ? JsonConvert.DeserializeObject<dynamic>(i.ExtractedData) : null,
+                model_used = i.ExtractedModel
             }));
-        }
-
-        [HttpGet("fetch-emails")]
-        public async Task<IActionResult> FetchEmails()
-        {
-            Console.WriteLine("📧 API: Manual sync requested (Dummy implementation for now).");
-            return await GetInbox();
-        }
-
-        [HttpGet("prompts")]
-        public async Task<IActionResult> GetPrompts()
-        {
-            Console.WriteLine("📝 API: Fetching AI prompts...");
-            var prompts = await _db.PromptConfigs.ToListAsync();
-            return Ok(prompts.Select(p => new { field_key = p.FieldKey, field_label = p.FieldLabel, prompt = p.Prompt }));
-        }
-
-        [HttpPost("prompts")]
-        public async Task<IActionResult> UpdatePrompt([FromBody] dynamic request)
-        {
-            try {
-                string key = (string)request.field_key;
-                string val = (string)request.prompt;
-                Console.WriteLine($"📝 API: Updating prompt for {key}...");
-                var config = await _db.PromptConfigs.FindAsync(key);
-                if (config != null) {
-                    config.Prompt = val;
-                    config.UpdatedAt = DateTime.UtcNow;
-                    await _db.SaveChangesAsync();
-                    Console.WriteLine("✅ API: Prompt updated.");
-                }
-                return Ok(new { status = "success" });
-            } catch (Exception e) {
-                Console.WriteLine($"❌ API: Prompt update failed: {e.Message}");
-                return StatusCode(500, new { error = e.Message });
-            }
-        }
-
-        [HttpGet("log")]
-        public async Task<IActionResult> GetLog()
-        {
-            Console.WriteLine("📥 API: Fetching processing logs...");
-            var logs = await _db.ProcessedInvoices.OrderByDescending(p => p.ProcessedAt).ToListAsync();
-            return Ok(logs.Select(p => new {
-                filename = p.Filename,
-                hash = p.FileHash,
-                date = p.ProcessedAt.ToString("o"),
-                receipt_id = p.KashflowReceiptId
-            }).ToList());
         }
 
         [HttpPost("analyze")]
         public async Task<IActionResult> Analyze([FromBody] dynamic request)
         {
             try {
-                string data = (string)request.data;
-                string mimeType = (string)request.mimeType ?? "application/pdf";
-                string filename = (string)request.filename ?? "upload.pdf";
-                byte[] fileBytes = Convert.FromBase64String(data);
+                string filename = (string)request.filename;
+                string base64Data = (string)request.data;
+                string mimeType = (string)request.mimeType;
+
+                if (string.IsNullOrEmpty(base64Data)) return BadRequest("No file data provided.");
+                byte[] fileBytes = Convert.FromBase64String(base64Data);
                 string fHash = GetFileHash(fileBytes);
-                string requestId = (string)request.id;
 
-                Console.WriteLine($"🔍 API: Analyzing file: {filename} ({fHash})");
-
-                // 1. Posted Check
-                var posted = await _db.ProcessedInvoices.FirstOrDefaultAsync(p => p.FileHash == fHash);
-                if (posted != null)
+                // 1. Check history (PROCESSED)
+                var historyMatch = await _db.ProcessedInvoices.FindAsync(fHash);
+                if (historyMatch != null)
                 {
-                    Console.WriteLine("♻️ API: Found in Posted History (KashFlow)");
-                    var cached = JsonConvert.DeserializeObject<dynamic>(posted.ExtractedData ?? "{}");
-                    return Ok(new {
-                        is_duplicate = true,
-                        location = "KashFlow",
-                        supplier_name = (string)cached?.supplier_name ?? "KashFlow Record",
-                        _stats = cached?._stats
+                    Console.WriteLine("♻️ API: File already processed. Returning historical record.");
+                    return Ok(new { 
+                        is_duplicate = true, 
+                        location = "History", 
+                        receipt_id = historyMatch.KashflowReceiptId,
+                        data = JsonConvert.DeserializeObject<dynamic>(historyMatch.ExtractedData!),
+                        model_used = historyMatch.ExtractedModel
                     });
                 }
 
-                // 2. Queue Duplicate Check
+                // 2. Check inbox
                 var existingItem = await _db.InboxItems.FirstOrDefaultAsync(i => i.FileHash == fHash);
-                if (existingItem != null && requestId != null && requestId.StartsWith("upload-") && existingItem.Id != requestId)
-                {
-                    Console.WriteLine("♻️ API: Duplicate upload detected: Already in Inbox Queue");
-                    var cached = !string.IsNullOrEmpty(existingItem.ExtractedData) ? JsonConvert.DeserializeObject<dynamic>(existingItem.ExtractedData) : null;
-                    return Ok(new {
-                        is_duplicate = true,
-                        location = "Inbox Queue",
-                        supplier_name = (string)cached?.supplier_name ?? "Pending Item",
-                        _stats = cached?._stats
-                    });
-                }
-
-                // 3. Create or Fetch
                 if (existingItem == null)
                 {
-                    Console.WriteLine("🆕 API: New item created in Inbox persistence.");
+                    Console.WriteLine($"🔍 API: New file detected ({filename}). Adding to Inbox...");
                     existingItem = new InboxItem {
-                        Id = requestId ?? $"manual-{fHash.Substring(0, 12)}",
+                        Id = (string)request.id ?? Guid.NewGuid().ToString(),
                         Filename = filename,
-                        Data = data,
+                        Data = base64Data,
                         MimeType = mimeType,
                         FileHash = fHash,
                         DateAdded = DateTime.UtcNow
@@ -187,46 +107,93 @@ namespace SuperSimpleReceipts.Api.Controllers
                 }
 
                 // 4. Extraction
-                if (string.IsNullOrEmpty(existingItem.ExtractedData))
+                bool force = (bool?)request.force_reprocess == true;
+                if (string.IsNullOrEmpty(existingItem.ExtractedData) || force)
                 {
-                    Console.WriteLine("🤖 API: Starting Fresh AI Extraction...");
+                    int? modelId = (int?)request.model_id;
+                    string mode = force ? "RE-PROCESS" : "Fresh";
+                    Console.WriteLine($"🤖 API: Starting {mode} AI Extraction (Model ID: {modelId ?? 0})...");
                     var promptInstructions = await GetPromptInstructions();
-                    var result = await _ai.ExtractDataAsync(fileBytes, filename, mimeType, promptInstructions);
+                    var result = await _ai.ExtractDataAsync(fileBytes, filename, mimeType, promptInstructions, modelId);
                     
-                    string extName = (string)result.supplier_name;
-                    if (!string.IsNullOrEmpty(extName))
-                    {
-                        var match = await FuzzyMatchSupplier(extName);
-                        if (match != null)
-                        {
-                            result.supplier_id = (int)match.id;
-                            int sIdMatch = (int)match.id;
-                            var learned = await _db.SupplierDefaults.FirstOrDefaultAsync(sd => sd.SupplierId == sIdMatch);
-                            if (learned != null)
-                            {
-                                result.nominal_code_id = learned.DefaultNominalId;
-                                result.learned_description = learned.DefaultDescription;
-                                if ((string)result.description == "Total Amount" || string.IsNullOrEmpty((string)result.description))
-                                {
-                                    result.description = learned.DefaultDescription;
-                                }
-                            }
-                        }
-                    }
+                    string modelUsed = (string)result?._stats?.model ?? "Unknown";
+                    existingItem.ExtractedModel = modelUsed;
 
+                    // We store the RAW extraction in the DB now. 
+                    // Learning/Fuzzy matching will happen on the fly when the item is displayed.
                     existingItem.ExtractedData = JsonConvert.SerializeObject(NormalizeExtraction(result, fHash, filename, existingItem.Id));
                     await _db.SaveChangesAsync();
-                    Console.WriteLine("✅ API: Extraction complete and saved to Inbox.");
-                }
-                else 
-                {
-                    Console.WriteLine("💾 API: Returning cached extraction from Inbox.");
+                    Console.WriteLine($"✅ API: Raw extraction complete (Model: {modelUsed}).");
                 }
 
-                return Ok(JsonConvert.DeserializeObject<dynamic>(existingItem.ExtractedData));
+                return Ok(new { 
+                    data = JsonConvert.DeserializeObject<dynamic>(existingItem.ExtractedData),
+                    model_used = existingItem.ExtractedModel
+                });
             } catch (Exception e) {
                 Console.WriteLine($"❌ API: Analysis failed: {e.Message}");
                 return Ok(new { error = e.Message });
+            }
+        }
+
+        [HttpGet("match-supplier")]
+        public async Task<IActionResult> MatchSupplier(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return Ok(new { matched = false });
+
+            var match = await FuzzyMatchSupplier(name);
+            if (match == null) return Ok(new { matched = false });
+
+            var sId = (int)match.id;
+            var defaults = await _db.SupplierDefaults.FirstOrDefaultAsync(sd => sd.SupplierId == sId);
+
+            return Ok(new {
+                matched = true,
+                supplier_id = sId,
+                nominal_code_id = defaults?.DefaultNominalId ?? 5000,
+                learned_description = defaults?.DefaultDescription ?? ""
+            });
+        }
+
+        [HttpPost("learn-supplier")]
+        public async Task<IActionResult> LearnSupplier([FromBody] dynamic request)
+        {
+            try {
+                string name = (string)request.alias;
+                int sId = (int)request.supplier_id;
+                string desc = (string)request.description;
+                int? nominal = (int?)request.nominal_id;
+
+                if (!string.IsNullOrEmpty(name) && sId > 0) {
+                    Console.WriteLine($"💾 API: Learning mapping '{name}' -> {sId}...");
+                    var existingAlias = await _db.SupplierAliases.FindAsync(name);
+                    if (existingAlias != null) {
+                        existingAlias.SupplierId = sId;
+                    } else {
+                        _db.SupplierAliases.Add(new SupplierAlias { AliasName = name, SupplierId = sId });
+                    }
+                }
+
+                if (sId > 0 && (desc != null || nominal.HasValue)) {
+                    Console.WriteLine($"💾 API: Learning defaults for Supplier {sId} (Desc: {desc}, Nom: {nominal})...");
+                    var pref = await _db.SupplierDefaults.FindAsync(sId);
+                    if (pref != null) {
+                        if (desc != null) pref.DefaultDescription = desc;
+                        if (nominal.HasValue) pref.DefaultNominalId = nominal.Value;
+                        pref.UsageCount++;
+                    } else {
+                        _db.SupplierDefaults.Add(new SupplierDefault { 
+                            SupplierId = sId, 
+                            DefaultNominalId = nominal ?? 5000, 
+                            DefaultDescription = desc ?? "" 
+                        });
+                    }
+                }
+
+                await _db.SaveChangesAsync();
+                return Ok();
+            } catch (Exception e) {
+                return StatusCode(500, new { error = e.Message });
             }
         }
 
@@ -293,18 +260,21 @@ namespace SuperSimpleReceipts.Api.Controllers
         private async Task<dynamic> FuzzyMatchSupplier(string extractedName)
         {
             var name = extractedName.ToLower().Trim();
-            var alias = await _db.SupplierAliases.FirstOrDefaultAsync(a => a.AliasName.ToLower() == name);
             var suppliers = await _kf.GetSuppliersAsync();
-
+            
+            // 1. Direct Alias Match (Highest Priority)
+            var alias = await _db.SupplierAliases.FirstOrDefaultAsync(a => a.AliasName.ToLower() == name);
             if (alias != null)
             {
                 var matchedSupplier = suppliers.FirstOrDefault(s => (int)s.SupplierID == alias.SupplierId);
                 if (matchedSupplier != null) return new { id = (int)matchedSupplier.SupplierID, name = (string)matchedSupplier.Name };
             }
 
+            // 2. Direct Name Match
             var match = suppliers.FirstOrDefault(s => ((string)s.Name).ToLower().Trim() == name);
             if (match != null) return new { id = (int)match.SupplierID, name = (string)match.Name };
 
+            // 3. Normalized Fuzzy Match
             string Normalize(string s) => Regex.Replace(s.ToLower(), @"\b(services|ltd|limited|plc|uk|group|llp|accounting|accountancy|solutions|intl|international)\b", "").Trim();
             var normalizedExt = Normalize(name);
             if (string.IsNullOrEmpty(normalizedExt)) return null;
@@ -376,8 +346,13 @@ namespace SuperSimpleReceipts.Api.Controllers
                     }
 
                     int sId = (int)(invoice.supplier_id ?? invoice.SupplierID);
-                    string sName = (string)invoice.supplier_name;
-                    string extJson = JsonConvert.SerializeObject(invoice);
+                    string sName = (string)invoice.supplier_name ?? (string)invoice.SupplierName;
+                    
+                    // Construct a clean display object for the log
+                    var logData = new JObject(invoice as JObject);
+                    if (logData["supplier_name"] == null) logData["supplier_name"] = sName;
+                    
+                    string extJson = JsonConvert.SerializeObject(logData);
                     
                     string userDesc = (lines != null && lines.Count > 0) ? (string)(lines[0]["description"] ?? lines[0]["Description"]) : "No description";
                     int nominalId = (lines != null && lines.Count > 0) ? (int)(lines[0]["nominal_code_id"] ?? lines[0]["ChargeType"] ?? 5000) : 5000;
@@ -391,6 +366,7 @@ namespace SuperSimpleReceipts.Api.Controllers
                         existingRecord.Filename = filename;
                         existingRecord.KashflowReceiptId = res;
                         existingRecord.ExtractedData = extJson;
+                        existingRecord.ExtractedModel = (string)invoice?._stats?.model;
                         existingRecord.ProcessedAt = DateTime.UtcNow;
                     }
                     else
@@ -400,6 +376,7 @@ namespace SuperSimpleReceipts.Api.Controllers
                             Filename = filename,
                             KashflowReceiptId = res,
                             ExtractedData = extJson,
+                            ExtractedModel = (string)invoice?._stats?.model,
                             ProcessedAt = DateTime.UtcNow
                         });
                     }
@@ -433,7 +410,52 @@ namespace SuperSimpleReceipts.Api.Controllers
                     if (!string.IsNullOrEmpty(inboxId)) {
                         Console.WriteLine($"🗑️ API: Removing {inboxId} from inbox queue...");
                         var item = await _db.InboxItems.FindAsync(inboxId);
-                        if (item != null) _db.InboxItems.Remove(item);
+                        if (item != null)
+                        {
+                            // 📤 GOOGLE DRIVE UPLOAD
+                            try 
+                            {
+                                byte[] fileBytes = Convert.FromBase64String(item.Data!);
+                                
+                                // 1. Extract invoice date for folder organization
+                                DateTime? invoiceDate = null;
+                                string dateStr = (string)invoice.date ?? (string)invoice.Date;
+                                if (DateTime.TryParse(dateStr, out var parsedDate)) {
+                                    invoiceDate = parsedDate;
+                                }
+
+                                // 2. Construct formatted filename: [CODE]-yyyy-mm-dd-[inv no].pdf
+                                string sCode = "UNK";
+                                try {
+                                    var allSuppliers = await _kf.GetSuppliersAsync();
+                                    var matchedS = allSuppliers.FirstOrDefault(s => (int)s.SupplierID == sId);
+                                    if (matchedS != null) sCode = (string)matchedS.Code;
+                                } catch {}
+
+                                string reference = (string)invoice.reference ?? (string)invoice.Reference ?? "NOREF";
+                                string datePart = invoiceDate?.ToString("yyyy-MM-dd") ?? "NODATE";
+                                string extension = Path.GetExtension(item.Filename) ?? ".pdf";
+                                if (string.IsNullOrEmpty(extension)) extension = ".pdf";
+                                
+                                string formattedFilename = $"{sCode}-{datePart}-{reference}{extension}";
+                                // Remove characters that might be invalid for Google Drive filenames
+                                formattedFilename = Regex.Replace(formattedFilename, @"[\\/:*?""<>|]", "_");
+
+                                Console.WriteLine($"📤 API: Uploading to Google Drive as {formattedFilename}...");
+                                string driveId = await _gdrive.UploadFileAsync(fileBytes, formattedFilename, item.MimeType!, invoiceDate);
+                                Console.WriteLine($"✅ API: Google Drive upload successful.");
+
+                                // Update the processed record with the drive ID
+                                var rec = await _db.ProcessedInvoices.FindAsync(fHash);
+                                if (rec != null) rec.GoogleDriveFileId = driveId;
+                            }
+                            catch (Exception gEx)
+                            {
+                                Console.WriteLine($"⚠️ API: Google Drive upload failed (non-critical): {gEx.Message}");
+                            }
+
+                            _db.InboxItems.Remove(item);
+                        }
                     }
 
                     await _db.SaveChangesAsync();
@@ -441,12 +463,158 @@ namespace SuperSimpleReceipts.Api.Controllers
                     return Ok(new { status = "success", receipt_id = res });
                 }
 
-                Console.WriteLine($"❌ API: KashFlow rejected receipt. Result code: {res}");
-                return BadRequest("Failed to post to KashFlow");
+                string errorMessage = res switch
+                {
+                    -101 => "Duplicate Reference: This invoice number has already been used for this supplier in KashFlow.",
+                    -100 => "Invalid Supplier: The selected supplier was not recognized by KashFlow.",
+                    -102 => "Invalid Date: KashFlow rejected the invoice date format.",
+                    -103 => "Invalid Currency: The currency code is not supported.",
+                    -1 => "KashFlow Authentication Failed: Please check your API credentials.",
+                    _ => $"KashFlow Rejected the Invoice (Error Code: {res})."
+                };
+
+                Console.WriteLine($"❌ API: KashFlow rejection: {errorMessage}");
+                return BadRequest(new { error = errorMessage });
             } catch (Exception e) {
                 Console.WriteLine($"❌ API: Confirmation failed: {e.Message}\n{e.StackTrace}");
                 return StatusCode(500, new { error = e.Message });
             }
+        }
+
+        [HttpGet("prompts")]
+        public async Task<IActionResult> GetPrompts()
+        {
+            Console.WriteLine("📝 API: Fetching AI prompts...");
+            var prompts = await _db.PromptConfigs.ToListAsync();
+            
+            if (prompts.Count == 0)
+            {
+                var defaults = new List<PromptConfig>
+                {
+                    new PromptConfig { FieldKey = "supplier_name", FieldLabel = "Supplier Name", Prompt = "Find the name of the company that issued this receipt. Return just the name." },
+                    new PromptConfig { FieldKey = "supplier_vat", FieldLabel = "Supplier VAT Number", Prompt = "Find the supplier's VAT registration number if present." },
+                    new PromptConfig { FieldKey = "supplier_email", FieldLabel = "Supplier Email", Prompt = "Find the supplier's contact or billing email address if present." },
+                    new PromptConfig { FieldKey = "supplier_website", FieldLabel = "Supplier Website", Prompt = "Find the supplier's website URL if present." },
+                    new PromptConfig { FieldKey = "supplier_telephone", FieldLabel = "Supplier Telephone", Prompt = "Find the supplier's contact telephone number." },
+                    new PromptConfig { FieldKey = "supplier_address", FieldLabel = "Supplier Address", Prompt = "Find the supplier's physical business address (Street/Town)." },
+                    new PromptConfig { FieldKey = "supplier_postcode", FieldLabel = "Supplier PostCode", Prompt = "Find the supplier's postal code or zip code." },
+                    new PromptConfig { FieldKey = "date", FieldLabel = "Invoice Date", Prompt = "Find the invoice or receipt date. Return in YYYY-MM-DD format." },
+                    new PromptConfig { FieldKey = "reference", FieldLabel = "Reference Number", Prompt = "Find the invoice number, reference number or order ID." },
+                    new PromptConfig { FieldKey = "description", FieldLabel = "Description", Prompt = "Describe the main items or services on this receipt in one short sentence." },
+                    new PromptConfig { FieldKey = "net_total", FieldLabel = "Net Amount", Prompt = "Find the subtotal or net amount before tax. Return as a number." },
+                    new PromptConfig { FieldKey = "vat_total", FieldLabel = "VAT Amount", Prompt = "Find the total VAT (tax) amount. Return as a number." },
+                    new PromptConfig { FieldKey = "total", FieldLabel = "Grand Total", Prompt = "Find the grand total amount including tax. Return as a number." },
+                    new PromptConfig { FieldKey = "currency_code", FieldLabel = "Currency", Prompt = "Find the 3-letter ISO currency code (e.g. GBP, USD, EUR). If there is more than one currency, use GBP values." },
+                    new PromptConfig { FieldKey = "exchange_rate", FieldLabel = "Exchange Rate", Prompt = "If the receipt is not in GBP, find the exchange rate if mentioned, otherwise return 1.0." },
+                    new PromptConfig { FieldKey = "nominal_code_id", FieldLabel = "Nominal Category", Prompt = "Based on the items, which accounting category fits best from the provided list?" },
+                    new PromptConfig { FieldKey = "purchase_range_start", FieldLabel = "Purchase Range Start", Prompt = "5000" },
+                    new PromptConfig { FieldKey = "purchase_range_end", FieldLabel = "Purchase Range End", Prompt = "10000" }
+                };
+                _db.PromptConfigs.AddRange(defaults);
+                await _db.SaveChangesAsync();
+                prompts = defaults;
+            }
+
+            return Ok(prompts.Select(p => new { field_key = p.FieldKey, field_label = p.FieldLabel, prompt = p.Prompt }));
+        }
+
+        [HttpGet("models")]
+        public async Task<IActionResult> GetModels()
+        {
+            Console.WriteLine("🤖 API: Fetching AI models...");
+            var models = await _db.AiModels.ToListAsync();
+            
+            // Seed defaults if empty
+            if (models.Count == 0)
+            {
+                var defaults = new List<AiModelConfig> {
+                    new AiModelConfig {
+                        ProviderName = "Google",
+                        ModelName = "gemini-3-flash-preview",
+                        IsDefault = true,
+                        HostUrl = "https://generativelanguage.googleapis.com",
+                        ApiKey = "REDACTED"
+                    },
+                    new AiModelConfig {
+                        ProviderName = "Google",
+                        ModelName = "gemini-3.1-pro-preview",
+                        HostUrl = "https://generativelanguage.googleapis.com",
+                        ApiKey = "REDACTED"
+                    },
+                    new AiModelConfig {
+                        ProviderName = "X.AI",
+                        ModelName = "grok-4.3",
+                        HostUrl = "https://api.x.ai",
+                        ApiKey = "REDACTED",
+                        UseReasoning = true
+                    }
+                };
+                _db.AiModels.AddRange(defaults);
+                await _db.SaveChangesAsync();
+                models.AddRange(defaults);
+            }
+            
+            return Ok(models);
+        }
+
+        [HttpPost("models")]
+        public async Task<IActionResult> UpsertModel([FromBody] AiModelConfig model)
+        {
+            try {
+                if (model.IsDefault)
+                {
+                    var others = await _db.AiModels.Where(m => m.IsDefault).ToListAsync();
+                    foreach(var o in others) o.IsDefault = false;
+                }
+
+                if (model.Id > 0) {
+                    _db.AiModels.Update(model);
+                } else {
+                    _db.AiModels.Add(model);
+                }
+                await _db.SaveChangesAsync();
+                return Ok(model);
+            } catch (Exception e) {
+                return StatusCode(500, new { error = e.Message });
+            }
+        }
+
+        [HttpDelete("models/{id}")]
+        public async Task<IActionResult> DeleteModel(int id)
+        {
+            var m = await _db.AiModels.FindAsync(id);
+            if (m != null) {
+                _db.AiModels.Remove(m);
+                await _db.SaveChangesAsync();
+            }
+            return Ok();
+        }
+
+        [HttpPost("prompts")]
+        public async Task<IActionResult> UpdatePrompt([FromBody] dynamic request)
+        {
+            try {
+                string key = (string)request.field_key;
+                string prompt = (string)request.prompt;
+                var config = await _db.PromptConfigs.FindAsync(key);
+                if (config != null)
+                {
+                    config.Prompt = prompt;
+                    config.UpdatedAt = DateTime.UtcNow;
+                    await _db.SaveChangesAsync();
+                }
+                return Ok();
+            } catch (Exception e) {
+                return StatusCode(500, new { error = e.Message });
+            }
+        }
+
+        [HttpGet("log")]
+        public async Task<IActionResult> GetLog()
+        {
+            Console.WriteLine("📥 API: Fetching processing logs...");
+            var logs = await _db.ProcessedInvoices.OrderByDescending(p => p.ProcessedAt).ToListAsync();
+            return Ok(logs);
         }
     }
 }

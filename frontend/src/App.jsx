@@ -10,7 +10,7 @@ import {
   FileText, Calendar, Hash, Tag, Info, User, ChevronRight,
   ShieldCheck, ArrowRight, Zap, Globe, Settings as SettingsIcon,
   X, Save, RotateCcw, Clock, Coins, UserPlus, Phone, Link as LinkIcon,
-  Trash2, ChevronDown
+  Trash2, ChevronDown, Plus
 } from 'lucide-react';
 
 const API_BASE = '/api/receipts';
@@ -44,9 +44,11 @@ function App() {
     }
   }, [status]);
   const [showSettings, setShowSettings] = useState(false);
+  const [showPrompts, setShowPrompts] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [logData, setLogData] = useState([]);
+  const [expandedLogHash, setExpandedLogHash] = useState(null);
   const [copied, setCopied] = useState(false);
   
   // New Supplier Dialog State
@@ -56,40 +58,145 @@ function App() {
     website: '', telephone: '', postcode: '', currency_id: 0, nominal_id: 5000
   });
 
-  const [prompts, setPrompts] = useState([
-    { field_key: "supplier_name", field_label: "Supplier Name", prompt: "Find the name of the company that issued this receipt. Return just the name." },
-    { field_key: "supplier_vat", field_label: "Supplier VAT Number", prompt: "Find the supplier's VAT registration number if present." },
-    { field_key: "supplier_email", field_label: "Supplier Email", prompt: "Find the supplier's contact or billing email address if present." },
-    { field_key: "supplier_website", field_label: "Supplier Website", prompt: "Find the supplier's website URL if present." },
-    { field_key: "supplier_telephone", field_label: "Supplier Telephone", prompt: "Find the supplier's contact telephone number." },
-    { field_key: "supplier_address", field_label: "Supplier Address", prompt: "Find the supplier's physical business address (Street/Town)." },
-    { field_key: "supplier_postcode", field_label: "Supplier PostCode", prompt: "Find the supplier's postal code or zip code." },
-    { field_key: "date", field_label: "Invoice Date", prompt: "Find the invoice or receipt date. Return in YYYY-MM-DD format." },
-    { field_key: "reference", field_label: "Reference Number", prompt: "Find the invoice number, reference number or order ID." },
-    { field_key: "description", field_label: "Description", prompt: "Describe the main items or services on this receipt in one short sentence." },
-    { field_key: "net_total", field_label: "Net Amount", prompt: "Find the subtotal or net amount before tax. Return as a number." },
-    { field_key: "vat_total", field_label: "VAT Amount", prompt: "Find the total VAT (tax) amount. Return as a number." },
-    { field_key: "total", field_label: "Grand Total", prompt: "Find the grand total amount including tax. Return as a number." },
-    { field_key: "currency_code", field_label: "Currency", prompt: "Find the 3-letter ISO currency code (e.g. GBP, USD, EUR)." },
-    { field_key: "exchange_rate", field_label: "Exchange Rate", prompt: "If the receipt is not in GBP, find the exchange rate if mentioned, otherwise return 1.0." },
-    { field_key: "nominal_code_id", field_label: "Nominal Category", prompt: "Based on the items, which accounting category fits best from the provided list?" },
-    { field_key: "purchase_range_start", field_label: "Purchase Range Start", prompt: "5000" },
-    { field_key: "purchase_range_end", field_label: "Purchase Range End", prompt: "10000" }
-  ]);
-  
-  // Background processing state
+  const [prompts, setPrompts] = useState([]);
+  const [aiModels, setAiModels] = useState([]);
+  const [showAddModel, setShowAddModel] = useState(false);
+  const [editingModel, setEditingModel] = useState(null);
+  const [selectedModelForReprocess, setSelectedModelForReprocess] = useState(0);
+
+  // Background processing state & Queue
   const [extractionResults, setExtractionResults] = useState({}); // id -> data
   const [processingIds, setProcessingIds] = useState(new Set());
   const processingRef = useRef(new Set());
+  const queueRef = useRef([]);
+  const activeCountRef = useRef(0);
   const fileInputRef = useRef(null);
+
+  const [gdriveConnected, setGdriveConnected] = useState(false);
+  const [gdriveNeedsConfig, setGdriveNeedsConfig] = useState(false);
+  const [gdriveConfig, setGdriveConfig] = useState({ client_id: '', client_secret: '' });
 
   const defaultLayoutPluginInstance = defaultLayoutPlugin();
 
   useEffect(() => {
     fetchMetadata();
-    fetchInbox(); // Fetch persisted inbox on load
+    fetchInbox(); 
     fetchPrompts();
+    fetchAiModels();
+    fetchGDriveStatus();
+
+    // Handle Google Drive connection callback
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('google_drive') === 'connected') {
+      setStatus({ type: 'success', message: 'Google Drive connected successfully!' });
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
   }, []);
+
+  const fetchGDriveStatus = async () => {
+    try {
+      const res = await axios.get('/api/google-drive/status');
+      setGdriveConnected(res.data.is_connected);
+      setGdriveNeedsConfig(res.data.needs_config);
+      if (res.data.client_id) {
+        setGdriveConfig(prev => ({ ...prev, client_id: res.data.client_id }));
+      }
+    } catch (err) {
+      console.error("Failed to fetch GDrive status", err);
+    }
+  };
+
+  const saveGDriveConfig = async () => {
+    try {
+      await axios.post('/api/google-drive/config', gdriveConfig);
+      setGdriveNeedsConfig(false);
+      setStatus({ type: 'success', message: 'Google credentials saved. You can now connect.' });
+    } catch (err) {
+      setStatus({ type: 'error', message: 'Failed to save Google credentials.' });
+    }
+  };
+
+  const connectGDrive = async () => {
+    try {
+      const res = await axios.get('/api/google-drive/authorize');
+      window.location.href = res.data.url;
+    } catch (err) {
+      const msg = err.response?.data || 'Failed to start Google Drive authorization.';
+      setStatus({ type: 'error', message: msg });
+    }
+  };
+
+  const disconnectGDrive = async () => {
+    if (!window.confirm("Disconnect Google Drive? PDFs will no longer be stored there.")) return;
+    try {
+      await axios.delete('/api/google-drive/disconnect');
+      setGdriveConnected(false);
+      fetchGDriveStatus();
+      setStatus({ type: 'success', message: 'Google Drive disconnected.' });
+    } catch (err) {
+      setStatus({ type: 'error', message: 'Failed to disconnect Google Drive.' });
+    }
+  };
+
+  const fetchAiModels = async () => {
+    try {
+      const res = await axios.get(`${API_BASE}/models`);
+      setAiModels(res.data);
+    } catch (err) {
+      console.error("Failed to fetch AI models", err);
+    }
+  };
+
+  const saveAiModel = async (model) => {
+    try {
+      await axios.post(`${API_BASE}/models`, model);
+      fetchAiModels();
+      setShowAddModel(false);
+      setEditingModel(null);
+      setStatus({ type: 'success', message: 'AI Model configuration saved.' });
+    } catch (err) {
+      setStatus({ type: 'error', message: 'Failed to save AI model.' });
+    }
+  };
+
+  const deleteAiModel = async (id) => {
+    if (!window.confirm("Delete this model configuration?")) return;
+    try {
+      await axios.delete(`${API_BASE}/models/${id}`);
+      fetchAiModels();
+    } catch (err) {
+      setStatus({ type: 'error', message: 'Failed to delete model.' });
+    }
+  };
+
+  const handleCalc = (targetField) => {
+    if (!formData) return;
+    const net = parseFloat(formData?.line_items?.[0]?.unit_net) || 0;
+    const vat = parseFloat(formData?.vat_total) || 0;
+    const total = parseFloat(formData?.total) || 0;
+    const selectedVatId = formData?.line_items?.[0]?.vat_rate_id || 1;
+    const vatRate = metadata.vat_rates.find(v => v.id === selectedVatId)?.rate || 0;
+
+    const newFormData = { ...formData, line_items: [...formData.line_items] };
+    newFormData.line_items[0] = { ...newFormData.line_items[0] };
+
+    if (targetField === 'vat') {
+      const calculatedVat = (net * (vatRate / 100)).toFixed(2);
+      newFormData.vat_total = calculatedVat;
+      newFormData.total = (net + parseFloat(calculatedVat)).toFixed(2);
+    } else if (targetField === 'net') {
+      const calculatedNet = (total / (1 + (vatRate / 100))).toFixed(2);
+      newFormData.line_items[0].unit_net = calculatedNet;
+      newFormData.vat_total = (total - parseFloat(calculatedNet)).toFixed(2);
+    } else if (targetField === 'total') {
+      newFormData.total = (net + vat).toFixed(2);
+    }
+
+    setFormData(newFormData);
+  };
+
+  // ... (rest of helper functions)
+
 
   // Fetch prompts when opening settings if they are empty
   useEffect(() => {
@@ -123,86 +230,143 @@ function App() {
     return match;
   };
 
-  // Watch for when currentInvoice changes
+  // Watch for when currentInvoice changes - DYNAMIC LEARNING logic
   useEffect(() => {
-    console.log("Current Invoice ID:", currentInvoice?.id);
-    if (currentInvoice) {
-      const result = extractionResults[currentInvoice.id];
-      if (result?.is_duplicate) {
-         // SILENT AUTO-DELETE for duplicates when selected
-         setEmails(prev => prev.filter(e => e.id !== currentInvoice.id));
-         setCurrentInvoice(null);
-         const newResults = { ...extractionResults };
-         delete newResults[currentInvoice.id];
-         setExtractionResults(newResults);
-         return;
-      }
-
-      if (result) {
-        console.log("Found result for ID:", currentInvoice.id);
-        let data = { ...result };
+    const applyDynamicMetadata = async () => {
+      console.log("Current Invoice ID:", currentInvoice?.id);
+      if (currentInvoice) {
+        const rawData = extractionResults[currentInvoice.id];
         
-        // MAGIC SUPPLIER MATCHING: If ID is missing but name is present, try to find a fuzzy match
-        if (!data.supplier_id && data.supplier_name) {
-          const match = fuzzyMatchSupplier(data.supplier_name);
-          if (match) {
-            data.supplier_id = match.id;
-            // Also apply learned defaults if they aren't already set in the AI data
-            if (match.nominal_id && data.line_items?.[0]) {
-              data.line_items[0].nominal_code_id = match.nominal_id;
-            }
-            if (match.default_description) {
-              data.learned_description = match.default_description;
-              // If AI gave a generic description, prefer the learned one
-              if (data.line_items?.[0] && (!data.line_items[0].description || data.line_items[0].description === 'Total Amount')) {
-                 data.line_items[0].description = match.default_description;
-              }
-            }
-          }
+        if (rawData?.is_duplicate) {
+           // SILENT AUTO-DELETE for duplicates when selected
+           setEmails(prev => prev.filter(e => e.id !== currentInvoice.id));
+           setCurrentInvoice(null);
+           const newResults = { ...extractionResults };
+           delete newResults[currentInvoice.id];
+           setExtractionResults(newResults);
+           return;
         }
 
-        // MAGIC VAT MATCHING: If rate is default but numbers match a specific rate, auto-select it
-        if (metadata.vat_rates.length > 0 && data.line_items?.[0]) {
-          const net = parseFloat(data.line_items[0].unit_net) || 0;
-          const vat = parseFloat(data.vat_total) || 0;
-          
-          if (net > 0 && vat > 0) {
-            const currentRate = metadata.vat_rates.find(v => v.id === data.line_items[0].vat_rate_id)?.rate || 0;
-            const expectedVatAtCurrent = Math.round(net * (currentRate / 100) * 100) / 100;
-            
-            // If current rate doesn't match but another might
-            if (Math.abs(expectedVatAtCurrent - vat) > 0.011) {
-              const matchingRate = metadata.vat_rates.find(v => {
-                const expected = Math.round(net * (v.rate / 100) * 100) / 100;
-                return Math.abs(expected - vat) <= 0.011;
-              });
-              if (matchingRate) {
-                data.line_items[0].vat_rate_id = matchingRate.id;
+        if (rawData && !rawData.error) {
+          // Deep copy to avoid mutating the cached raw result
+          const data = JSON.parse(JSON.stringify(rawData));
+          console.log("Found raw result for ID:", currentInvoice.id, "Applying dynamic metadata...");
+
+          // DYNAMIC METADATA CHECK: Fetch latest supplier match and defaults from DB
+          if (data.supplier_name) {
+            try {
+              const matchRes = await axios.get(`${API_BASE}/match-supplier?name=${encodeURIComponent(data.supplier_name)}`);
+              if (matchRes.data.matched) {
+                data.supplier_id = matchRes.data.supplier_id;
+                if (data.line_items?.[0]) {
+                  data.line_items[0].nominal_code_id = matchRes.data.nominal_code_id;
+                  data.learned_description = matchRes.data.learned_description;
+                  // If AI gave a generic description, prefer the learned one
+                  if (!data.line_items[0].description || data.line_items[0].description === 'Total Amount') {
+                     data.line_items[0].description = matchRes.data.learned_description;
+                  }
+                }
               }
+            } catch (mErr) {
+              console.error("Dynamic mapping failed", mErr);
             }
           }
+
+          // MAGIC VAT MATCHING: If rate is default but numbers match a specific rate, auto-select it
+          if (metadata.vat_rates.length > 0 && data.line_items?.[0]) {
+            const net = parseFloat(data.line_items[0].unit_net) || 0;
+            const vat = parseFloat(data.vat_total) || 0;
+            
+            if (net > 0) {
+              const currentRate = metadata.vat_rates.find(v => v.id === data.line_items[0].vat_rate_id)?.rate || 0;
+              const expectedVatAtCurrent = Math.round(net * (currentRate / 100) * 100) / 100;
+              
+              if (Math.abs(expectedVatAtCurrent - vat) > 0.011) {
+                const matchingRate = metadata.vat_rates.find(v => {
+                  const expected = Math.round(net * (v.rate / 100) * 100) / 100;
+                  return Math.abs(expected - vat) <= 0.011;
+                });
+                if (matchingRate) {
+                  data.line_items[0].vat_rate_id = matchingRate.id;
+                }
+              }
+            } else if (net === 0 && vat === 0) {
+               // If both are 0, default to the 0% rate if it exists
+               const zeroRate = metadata.vat_rates.find(v => v.rate === 0);
+               if (zeroRate) {
+                  data.line_items[0].vat_rate_id = zeroRate.id;
+               }
+            }
+          }
+
+          // MAGIC CURRENCY MATCHING: Ensure the extracted currency code is reflected in the UI state
+          if (data.currency_code && metadata.currencies.length > 0) {
+            const matched = metadata.currencies.find(c => c.code.toUpperCase() === data.currency_code.toUpperCase());
+            if (matched) {
+               data.currency_code = matched.code;
+            }
+          }
+
+          setFormData(data);
+        } else {
+          setFormData(null);
         }
-        setFormData(data);
       } else {
-        console.log("No result yet for ID:", currentInvoice.id, "ExtractionResults keys:", Object.keys(extractionResults));
         setFormData(null);
       }
-    } else {
-      setFormData(null);
-    }
-  }, [currentInvoice, extractionResults, metadata.vat_rates, metadata.suppliers]);
+    };
 
-  // Failsafe: If currentInvoice is selected but no result exists, start extraction
+    applyDynamicMetadata();
+  }, [currentInvoice, extractionResults, metadata.vat_rates, metadata.suppliers, metadata.currencies]);
+
+  // Failsafe: If currentInvoice is selected but no result exists, add to queue
   useEffect(() => {
     if (currentInvoice && !extractionResults[currentInvoice.id] && !processingRef.current.has(currentInvoice.id)) {
-      startBackgroundExtraction(currentInvoice);
+      addToExtractionQueue(currentInvoice);
     }
   }, [currentInvoice, extractionResults]);
 
   const handleCopyEmail = () => {
-    navigator.clipboard.writeText("receipts@supersimple.ai");
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    const email = "receipts@supersimple.ai";
+    
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(email).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }).catch(err => {
+        console.error('Failed to copy via navigator: ', err);
+        fallbackCopyTextToClipboard(email);
+      });
+    } else {
+      fallbackCopyTextToClipboard(email);
+    }
+  };
+
+  const fallbackCopyTextToClipboard = (text) => {
+    const textArea = document.createElement("textarea");
+    textArea.value = text;
+    
+    // Ensure the textarea is not visible
+    textArea.style.top = "0";
+    textArea.style.left = "0";
+    textArea.style.position = "fixed";
+    textArea.style.opacity = "0";
+    
+    document.body.appendChild(textArea);
+    textArea.focus();
+    textArea.select();
+
+    try {
+      const successful = document.execCommand('copy');
+      if (successful) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    } catch (err) {
+      console.error('Fallback copy failed', err);
+    }
+
+    document.body.removeChild(textArea);
   };
 
   const formatExtractedData = (data) => {
@@ -259,7 +423,7 @@ function App() {
       
       res.data.forEach(invoice => {
         if (!cachedResults[invoice.id]) {
-           startBackgroundExtraction(invoice);
+           addToExtractionQueue(invoice, 0, false);
         }
       });
     } catch (err) {
@@ -287,7 +451,7 @@ function App() {
 
       res.data.forEach(invoice => {
         if (!cachedResults[invoice.id]) {
-           startBackgroundExtraction(invoice);
+           addToExtractionQueue(invoice, 0, false);
         }
       });
     } catch (err) {
@@ -329,27 +493,61 @@ function App() {
   const fetchLog = async () => {
     try {
       const res = await axios.get(`${API_BASE}/log`);
-      setLogData(res.data);
+      setLogData(res.data.map(item => ({
+        hash: item.fileHash,
+        filename: item.filename,
+        receipt_id: item.kashflowReceiptId,
+        date: item.processedAt,
+        data: JSON.parse(item.extractedData),
+        drive_id: item.googleDriveFileId
+      })));
     } catch (err) {
       console.error("Failed to fetch log", err);
     }
   };
 
-  const startBackgroundExtraction = async (invoice) => {
-    if (extractionResults[invoice.id] || processingRef.current.has(invoice.id)) return;
+  const addToExtractionQueue = (invoice, modelId = 0, force = false) => {
+    queueRef.current.push({ invoice, modelId, force });
+    processQueue();
+  };
 
-    processingRef.current.add(invoice.id);
+  const processQueue = async () => {
+    if (activeCountRef.current >= 3 || queueRef.current.length === 0) return;
+
+    activeCountRef.current++;
+    const { invoice, modelId, force } = queueRef.current.shift();
+    
+    try {
+      await startBackgroundExtraction(invoice, modelId, force);
+    } finally {
+      activeCountRef.current--;
+      processQueue();
+    }
+  };
+
+  const startBackgroundExtraction = async (invoice, modelId = 0, force = false) => {
+    const key = force ? `${invoice.id}-force-${Date.now()}` : invoice.id;
+    if (!force && (extractionResults[invoice.id] || processingRef.current.has(invoice.id))) return;
+
+    processingRef.current.add(key);
     setProcessingIds(new Set(processingRef.current));
 
     try {
-      const res = await axios.post(`${API_BASE}/analyze`, invoice);
+      const res = await axios.post(`${API_BASE}/analyze`, {
+        ...invoice,
+        model_id: modelId,
+        force_reprocess: force
+      });
+      
       if (res.data.error) {
         setExtractionResults(prev => ({ ...prev, [invoice.id]: { error: res.data.error } }));
       } else {
-        // Backend returns flattened normalized data
+        // Backend returns flattened normalized data or wrapper
+        const data = res.data.data || res.data;
         const processedData = {
-          ...formatExtractedData(res.data),
-          inbox_id: res.data.id
+          ...formatExtractedData(data),
+          inbox_id: data.id || invoice.id,
+          model_used: res.data.model_used || data.model_used
         };
         setExtractionResults(prev => ({ ...prev, [invoice.id]: processedData }));
       }
@@ -357,7 +555,7 @@ function App() {
       console.error(`Extraction failed for ${invoice.id}`, err);
       setExtractionResults(prev => ({ ...prev, [invoice.id]: { error: "Network Error" } }));
     } finally {
-      processingRef.current.delete(invoice.id);
+      processingRef.current.delete(key);
       setProcessingIds(new Set(processingRef.current));
     }
   };
@@ -500,6 +698,12 @@ function App() {
   };
 
   const handlePost = async () => {
+    // 🛡️ GOOGLE DRIVE CONNECTIVITY CHECK
+    if (!gdriveConnected) {
+      const proceed = window.confirm("Google Drive is not connected. This receipt will be posted to KashFlow, but the PDF will NOT be archived in Google Drive. Do you want to continue?");
+      if (!proceed) return;
+    }
+
     setLoading(true);
     try {
       const payload = {
@@ -508,10 +712,10 @@ function App() {
           date: formData.date,
           reference: formData.reference,
           currency_code: formData.currency_code || 'GBP',
-          exchange_rate: formData.exchange_rate || 1.0,
+          // exchange_rate removed to let KashFlow handle it
           lines: formData.line_items.map(l => ({
             ...l,
-            quantity: l.quantity || 1,
+            quantity: 1, // Always 1
             unit_net: l.unit_net || 0,
             vat_rate_id: l.vat_rate_id || 1,
             nominal_code_id: l.nominal_code_id || 5000
@@ -534,7 +738,8 @@ function App() {
       delete newResults[currentInvoice.id];
       setExtractionResults(newResults);
     } catch (err) {
-      setStatus({ type: 'error', message: 'Failed to post.' });
+      const msg = err.response?.data?.error || "Failed to post to KashFlow.";
+      setStatus({ type: 'error', message: msg });
     }
     setLoading(false);
   };
@@ -607,10 +812,11 @@ function App() {
 
             {showMenu && (
               <div className="absolute right-0 mt-3 w-56 bg-white rounded-2xl shadow-2xl border border-slate-100 p-2 z-50 animate-in fade-in slide-in-from-top-2 duration-200">
-                <button 
+                <button
                   onClick={() => {
                     setShowSettings(true);
                     setShowLog(false);
+                    setShowPrompts(false);
                     setShowMenu(false);
                   }}
                   className="w-full flex items-center gap-3 px-4 py-3 hover:bg-slate-50 rounded-xl transition-colors text-left"
@@ -618,12 +824,26 @@ function App() {
                   <div className="w-8 h-8 bg-indigo-50 text-indigo-600 rounded-lg flex items-center justify-center">
                     <SettingsIcon size={18} />
                   </div>
-                  <span className="text-sm font-bold text-slate-700">AI Settings</span>
+                  <span className="text-sm font-bold text-slate-700">Settings</span>
+                </button>                <button
+                  onClick={() => {
+                    setShowPrompts(true);
+                    setShowSettings(false);
+                    setShowLog(false);
+                    setShowMenu(false);
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-3 hover:bg-slate-50 rounded-xl transition-colors text-left"
+                >
+                  <div className="w-8 h-8 bg-amber-50 text-amber-600 rounded-lg flex items-center justify-center">
+                    <Hash size={18} />
+                  </div>
+                  <span className="text-sm font-bold text-slate-700">AI Extraction Instructions</span>
                 </button>
-                <button 
+                <button
                   onClick={() => {
                     setShowLog(true);
                     setShowSettings(false);
+                    setShowPrompts(false);
                     setShowMenu(false);
                     fetchLog();
                   }}
@@ -633,8 +853,7 @@ function App() {
                     <Clock size={18} />
                   </div>
                   <span className="text-sm font-bold text-slate-700">Submission Log</span>
-                </button>
-              </div>
+                </button>              </div>
             )}
           </div>
 
@@ -651,67 +870,180 @@ function App() {
           <div className="max-w-4xl mx-auto">
              <div className="flex items-center justify-between mb-8">
                 <div>
-                   <h2 className="text-3xl font-black text-slate-900 leading-tight">AI Configuration</h2>
-                   <p className="text-slate-400 font-bold uppercase tracking-[0.2em] text-[10px] mt-2">Custom Extraction Instructions</p>
+                   <h2 className="text-3xl font-black text-slate-900 leading-tight">Settings</h2>
+                   <p className="text-slate-400 font-bold uppercase tracking-[0.2em] text-[10px] mt-2">Model Management & Integration</p>
                 </div>
                 <button onClick={() => setShowSettings(false)} className="p-2 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200 transition-colors">
                    <X size={20} />
                 </button>
              </div>
 
-             <div className="bg-indigo-50 border border-indigo-100 rounded-3xl p-8 mb-10 flex items-center justify-between shadow-sm">
-                <div className="flex items-center gap-4">
-                  <div className="w-12 h-12 bg-white rounded-2xl flex items-center justify-center text-indigo-600 shadow-sm border border-indigo-100">
-                    <Hash size={24} />
-                  </div>
-                  <div>
-                    <h3 className="text-lg font-black text-slate-900">Purchase Nominal Range</h3>
-                    <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-0.5">Filter for identifying expense accounts</p>
-                  </div>
+             {/* Google Drive Integration */}
+             <div className="mb-12 bg-indigo-50 border border-indigo-100 rounded-[2.5rem] p-8 shadow-sm">
+                <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-6">
+                    <div className={`w-16 h-16 rounded-[1.5rem] flex items-center justify-center shadow-lg ${gdriveConnected ? 'bg-emerald-500 text-white' : 'bg-white text-indigo-600 border border-indigo-100'}`}>
+                        <Globe size={32} />
+                    </div>
+                    <div>
+                        <h3 className="text-xl font-black text-slate-900">Google Drive Storage</h3>
+                        <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">
+                            {gdriveConnected ? 'Connected: PDFs will be stored in "SS Receipts"' : 'Store your accepted invoices in Google Drive'}
+                        </p>
+                    </div>
+                    </div>
+                    {gdriveConnected ? (
+                    <button 
+                        onClick={disconnectGDrive}
+                        className="bg-white border-2 border-slate-100 text-rose-600 px-6 py-3 rounded-2xl text-xs font-black uppercase tracking-widest hover:bg-rose-50 hover:border-rose-100 transition-all"
+                    >
+                        Disconnect
+                    </button>
+                    ) : (
+                    <button 
+                        disabled={gdriveNeedsConfig}
+                        onClick={connectGDrive}
+                        className={`px-8 py-4 rounded-[1.5rem] text-xs font-black uppercase tracking-widest transition-all shadow-xl flex items-center gap-3 ${gdriveNeedsConfig ? 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none' : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-indigo-100'}`}
+                    >
+                        <LinkIcon size={18} /> Connect My Drive
+                    </button>
+                    )}
                 </div>
-                <div className="flex items-center gap-4 bg-white px-6 py-3 rounded-2xl border border-indigo-100/50 shadow-inner">
-                  <input 
-                    type="number"
-                    className="w-24 text-center text-lg font-black text-indigo-600 outline-none bg-transparent"
-                    value={prompts.find(p => p.field_key === 'purchase_range_start')?.prompt || '5000'}
-                    onChange={(e) => handlePromptChange('purchase_range_start', e.target.value)}
-                    onBlur={(e) => updatePrompt('purchase_range_start', e.target.value)}
-                  />
-                  <span className="text-xs font-black text-slate-300 uppercase tracking-widest">to</span>
-                  <input 
-                    type="number"
-                    className="w-24 text-center text-lg font-black text-indigo-600 outline-none bg-transparent"
-                    value={prompts.find(p => p.field_key === 'purchase_range_end')?.prompt || '10000'}
-                    onChange={(e) => handlePromptChange('purchase_range_end', e.target.value)}
-                    onBlur={(e) => updatePrompt('purchase_range_end', e.target.value)}
-                  />
-                </div>
+
+                {!gdriveConnected && gdriveNeedsConfig && (
+                    <div className="mt-8 pt-8 border-t border-indigo-100/50">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-6">Setup Required: Enter Google Cloud Credentials</p>
+                        <div className="grid grid-cols-2 gap-4">
+                            <div className="space-y-2">
+                                <label className="text-[9px] font-black uppercase tracking-tighter text-indigo-600 ml-1">Client ID</label>
+                                <input 
+                                    type="text" 
+                                    value={gdriveConfig.client_id}
+                                    onChange={(e) => setGdriveConfig({...gdriveConfig, client_id: e.target.value})}
+                                    className="w-full bg-white border border-indigo-100 rounded-xl px-4 py-3 text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none"
+                                    placeholder="e.g. 12345-abcde.apps.googleusercontent.com"
+                                />
+                            </div>
+                            <div className="space-y-2 relative">
+                                <label className="text-[9px] font-black uppercase tracking-tighter text-indigo-600 ml-1">Client Secret</label>
+                                <div className="flex gap-2">
+                                    <input 
+                                        type="password" 
+                                        value={gdriveConfig.client_secret}
+                                        onChange={(e) => setGdriveConfig({...gdriveConfig, client_secret: e.target.value})}
+                                        className="flex-1 bg-white border border-indigo-100 rounded-xl px-4 py-3 text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none"
+                                        placeholder="••••••••••••••••"
+                                    />
+                                    <button 
+                                        onClick={saveGDriveConfig}
+                                        className="bg-indigo-600 text-white px-6 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100"
+                                    >
+                                        Save
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                        <div className="mt-4 p-4 bg-amber-50 rounded-2xl border border-amber-100">
+                             <p className="text-[10px] font-bold text-amber-700 leading-relaxed uppercase tracking-tight">
+                                <span className="font-black">Help:</span> You must register an app in the <a href="https://console.cloud.google.com" target="_blank" className="underline">Google Cloud Console</a>. Enable "Google Drive API" and add <span className="font-black">http://localhost:5270/api/google-drive/callback</span> to Authorized Redirect URIs.
+                             </p>
+                        </div>
+                    </div>
+                )}
              </div>
 
-             <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
-                <div className="grid grid-cols-[200px_1fr] bg-slate-50 border-b border-slate-200 px-6 py-3">
-                   <div className="text-[9px] font-black uppercase tracking-widest text-slate-400">KashFlow Field</div>
-                   <div className="text-[9px] font-black uppercase tracking-widest text-slate-400">AI Extraction Instruction (LLM Prompt)</div>
+             {/* AI Models Management - Simplified List */}
+             <div className="mb-12">
+                <div className="flex items-center justify-between mb-6">
+                  <div>
+                    <h3 className="text-xl font-black text-slate-900">AI Models & Providers</h3>
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">Select the model used for extraction</p>
+                  </div>
+                  <button 
+                    onClick={() => {
+                      setEditingModel({ providerName: '', modelName: '', hostUrl: '', apiKey: '', isDefault: aiModels.length === 0 });
+                      setShowAddModel(true);
+                    }}
+                    className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100"
+                  >
+                    <Plus size={16} /> Add Model
+                  </button>
                 </div>
-                <div className="divide-y divide-slate-100">
-                  {prompts.filter(p => !p.field_key.startsWith('purchase_range')).map((p) => (
-                    <div key={p.field_key} className="grid grid-cols-[200px_1fr] items-center hover:bg-slate-50/50 transition-colors group">
-                       <div className="px-6 py-3 border-r border-slate-100">
-                          <h3 className="text-xs font-black text-slate-800">{p.field_label}</h3>
-                          <code className="text-[8px] font-bold text-slate-400 uppercase tracking-tighter mt-0.5 block">id: {p.field_key}</code>
-                       </div>
-                       <div className="px-6 py-2 relative">
-                          <textarea 
-                             className="w-full bg-transparent border-none rounded-lg p-1.5 text-xs font-medium text-slate-500 focus:ring-1 focus:ring-indigo-500/20 transition-all outline-none leading-normal resize-none group-hover:text-slate-900"
-                             rows="1"
-                             value={p.prompt}
-                             onChange={(e) => handlePromptChange(p.field_key, e.target.value)}
-                             onBlur={(e) => updatePrompt(p.field_key, e.target.value)}
-                          />
-                       </div>
+                
+                <div className="bg-white rounded-[2rem] border-2 border-slate-100 overflow-hidden shadow-sm">
+                  {aiModels.map((model, index) => (
+                    <div key={model.id} className={`flex items-center justify-between p-5 ${index !== aiModels.length - 1 ? 'border-b border-slate-50' : ''} hover:bg-slate-50 transition-colors`}>
+                      <div className="flex items-center gap-4">
+                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${model.isDefault ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-400'}`}>
+                          <Zap size={18} />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-black text-slate-900">{model.modelName}</span>
+                            {model.isDefault && <span className="text-[8px] font-black uppercase bg-indigo-100 text-indigo-600 px-2 py-0.5 rounded-full">Default</span>}
+                            {model.useReasoning && <span className="text-[8px] font-black uppercase bg-amber-100 text-amber-600 px-2 py-0.5 rounded-full">Reasoning</span>}
+                          </div>
+                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{model.providerName} • {model.hostUrl}</p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button onClick={() => { setEditingModel(model); setShowAddModel(true); }} className="p-2 text-slate-400 hover:text-indigo-600 transition-colors"><SettingsIcon size={16} /></button>
+                        {!model.isDefault && <button onClick={() => deleteAiModel(model.id)} className="p-2 text-slate-400 hover:text-rose-600 transition-colors"><Trash2 size={16} /></button>}
+                      </div>
                     </div>
                   ))}
                 </div>
+             </div>
+
+             <div className="mt-20 pt-10 border-t border-slate-100 text-center">
+                <p className="text-xs font-black text-slate-300 uppercase tracking-[0.5em]">Super Simple Engine v2.5</p>
+             </div>
+          </div>
+        </main>
+      ) : showPrompts ? (
+        <main className="flex-1 overflow-y-auto p-12 bg-white">
+          <div className="max-w-6xl mx-auto">
+             <div className="flex items-center justify-between mb-8">
+                <div>
+                   <h2 className="text-3xl font-black text-slate-900 leading-tight">Extraction Instructions</h2>
+                   <p className="text-slate-400 font-bold uppercase tracking-[0.2em] text-[10px] mt-2">LLM Prompt Configuration</p>
+                </div>
+                <button onClick={() => setShowPrompts(false)} className="p-2 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200 transition-colors">
+                   <X size={20} />
+                </button>
+             </div>
+
+             <div className="bg-white border border-slate-200 rounded-[2.5rem] overflow-hidden shadow-sm">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200">
+                      <th className="px-8 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400 w-1/4">Field / ID</th>
+                      <th className="px-8 py-5 text-[10px] font-black uppercase tracking-widest text-slate-400 w-3/4">AI Extraction Instruction (LLM Prompt)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {prompts.map((p) => (
+                      <tr key={p.field_key} className="hover:bg-slate-50/50 transition-colors group">
+                        <td className="px-8 py-6 border-r border-slate-100">
+                          <h3 className="text-sm font-black text-slate-800">{p.field_label || p.field_key}</h3>
+                          <code className="text-[9px] font-bold text-slate-400 uppercase tracking-tighter mt-1 block">id: {p.field_key}</code>
+                        </td>
+                        <td className="px-8 py-4">
+                          <textarea 
+                            className="w-full bg-transparent border-none rounded-xl p-2 text-sm font-medium text-slate-600 focus:ring-2 focus:ring-indigo-500/10 transition-all outline-none leading-relaxed resize-none group-hover:text-slate-900"
+                            rows="2"
+                            value={p.prompt}
+                            onChange={(e) => {
+                              const newPrompts = prompts.map(pr => pr.field_key === p.field_key ? {...pr, prompt: e.target.value} : pr);
+                              setPrompts(newPrompts);
+                            }}
+                            onBlur={() => updatePrompt(p.field_key, p.prompt)}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
              </div>
 
              <div className="mt-20 pt-10 border-t border-slate-100 text-center">
@@ -732,31 +1064,99 @@ function App() {
                 </button>
              </div>
 
-             <div className="space-y-6">
+             <div className="space-y-3">
                 {logData.length === 0 ? (
                   <div className="py-20 text-center bg-slate-50 rounded-[3rem] border-2 border-dashed border-slate-200">
                     <p className="text-slate-400 font-bold uppercase tracking-widest">No submissions recorded yet.</p>
                   </div>
                 ) : (
                   logData.map((log, idx) => (
-                    <div key={log.hash} className="bg-white border border-slate-100 rounded-3xl p-6 shadow-sm hover:shadow-md transition-all flex items-center justify-between group">
-                       <div className="flex items-center gap-5">
-                          <div className="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center">
-                             <CheckCircle size={24} />
-                          </div>
-                          <div>
-                             <h3 className="text-base font-black text-slate-800">{log.filename}</h3>
-                             <div className="flex items-center gap-3 mt-1">
-                                <code className="text-[10px] font-bold text-slate-300 uppercase tracking-tighter">Hash: {log.hash.substring(0, 16)}...</code>
-                                <div className="w-1 h-1 bg-slate-200 rounded-full"></div>
-                                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Receipt ID: #{log.receipt_id}</span>
+                    <div key={log.hash} className="group">
+                      <div 
+                        onClick={() => setExpandedLogHash(expandedLogHash === log.hash ? null : log.hash)}
+                        className={`bg-white border ${expandedLogHash === log.hash ? 'border-indigo-200 ring-2 ring-indigo-50 shadow-md' : 'border-slate-100 shadow-sm'} rounded-2xl p-4 hover:shadow-md transition-all flex items-center justify-between cursor-pointer`}
+                      >
+                         <div className="flex items-center gap-4 flex-1 min-w-0">
+                            <div className={`w-10 h-10 ${expandedLogHash === log.hash ? 'bg-indigo-600 text-white' : 'bg-emerald-50 text-emerald-600'} rounded-xl flex items-center justify-center transition-colors`}>
+                               <CheckCircle size={20} />
+                            </div>
+                            <div className="flex-1 min-w-0">
+                               <div className="flex items-center gap-3">
+                                  <h3 className="text-sm font-black text-slate-800 truncate">{log.data?.supplier_name || 'Unknown Supplier'}</h3>
+                                  <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest bg-slate-50 px-2 py-0.5 rounded-full border border-slate-100">ID: #{log.receipt_id}</span>
+                               </div>
+                               <div className="flex items-center gap-2 mt-0.5">
+                                  <p className="text-xs font-bold text-slate-400 truncate max-w-[200px]">{log.filename}</p>
+                                  <div className="w-1 h-1 bg-slate-200 rounded-full"></div>
+                                  <code className="text-[10px] font-bold text-slate-300 uppercase tracking-tighter">Hash: {log.hash?.substring(0, 12)}</code>
+                               </div>
+                            </div>
+                         </div>
+                         <div className="flex items-center gap-6">
+                            {log.drive_id && (
+                              <a 
+                                href={`https://drive.google.com/file/d/${log.drive_id}/view`} 
+                                target="_blank" 
+                                rel="noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-indigo-600 hover:text-indigo-700 transition-colors bg-indigo-50 px-3 py-1.5 rounded-xl border border-indigo-100"
+                              >
+                                <Globe size={14} /> Drive
+                              </a>
+                            )}
+                            <div className="text-right">
+                                <p className="text-xs font-black text-slate-900">{new Date(log.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</p>
+                                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{new Date(log.date).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</p>
+                            </div>
+                         </div>
+                      </div>
+                      
+                      {expandedLogHash === log.hash && (
+                        <div className="mt-2 ml-4 mr-4 p-6 bg-slate-50 rounded-3xl border border-slate-100 animate-in fade-in slide-in-from-top-2 duration-300">
+                          <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-indigo-600 mb-4 flex items-center gap-2">
+                             <LinkIcon size={12} />
+                             Full Extraction Context
+                          </h4>
+                          <div className="grid grid-cols-2 gap-8">
+                             <div className="space-y-4">
+                                <div>
+                                   <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Raw JSON Payload</p>
+                                   <div className="bg-white border border-slate-200 rounded-2xl p-4 overflow-auto max-h-[300px]">
+                                      <pre className="text-[11px] font-mono text-slate-600">
+                                         {JSON.stringify(log.data, null, 2)}
+                                      </pre>
+                                   </div>
+                                </div>
+                             </div>
+                             <div className="space-y-6">
+                                <div>
+                                   <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">Performance Metrics</p>
+                                   <div className="grid grid-cols-2 gap-3">
+                                      <div className="bg-white border border-slate-200 rounded-2xl p-3">
+                                         <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Time</p>
+                                         <p className="text-xs font-black text-slate-800">{log.data?._stats?.processing_time}s</p>
+                                      </div>
+                                      <div className="bg-white border border-slate-200 rounded-2xl p-3">
+                                         <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Tokens</p>
+                                         <p className="text-xs font-black text-slate-800">{log.data?._stats?.input_tokens + log.data?._stats?.output_tokens}</p>
+                                      </div>
+                                   </div>
+                                </div>
+                                <div>
+                                   <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">Line Items Summary</p>
+                                   <div className="space-y-2">
+                                      {log.data?.line_items?.map((item, i) => (
+                                         <div key={i} className="bg-white border border-slate-200 rounded-xl p-3 flex justify-between items-center">
+                                            <p className="text-xs font-bold text-slate-700 truncate max-w-[150px]">{item.description}</p>
+                                            <p className="text-xs font-black text-slate-900">£{Number(item.unit_net).toFixed(2)}</p>
+                                         </div>
+                                      ))}
+                                   </div>
+                                </div>
                              </div>
                           </div>
-                       </div>
-                       <div className="text-right">
-                          <p className="text-sm font-black text-slate-900">{new Date(log.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</p>
-                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">{new Date(log.date).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</p>
-                       </div>
+                        </div>
+                      )}
                     </div>
                   ))
                 )}
@@ -955,6 +1355,14 @@ function App() {
                                   }
 
                                   setFormData({...formData, supplier_id: sId, line_items: newLines});
+
+                                  // 💡 IMMEDIATE LEARNING: Link the extracted name to this supplier ID
+                                  if (formData.supplier_name) {
+                                    axios.post(`${API_BASE}/learn-supplier`, {
+                                      alias: formData.supplier_name,
+                                      supplier_id: sId
+                                    }).catch(err => console.error("Immediate learning failed", err));
+                                  }
                                 }} 
                                 className={`w-full border-2 rounded-3xl pl-14 pr-12 py-5 text-lg font-bold focus:border-indigo-600 focus:ring-0 transition-all bg-slate-50 outline-none appearance-none cursor-pointer ${!formData.supplier_id ? 'border-rose-200 text-rose-600' : 'border-slate-100 text-slate-900'}`}
                               >                                <option value="">
@@ -1002,6 +1410,15 @@ function App() {
                                   const newLines = [{...currentLines[0], description: e.target.value}];
                                   setFormData({...formData, line_items: newLines});
                                 }}
+                                onBlur={(e) => {
+                                  // 💡 IMMEDIATE LEARNING: Link this description to the supplier
+                                  if (formData.supplier_id) {
+                                    axios.post(`${API_BASE}/learn-supplier`, {
+                                      supplier_id: formData.supplier_id,
+                                      description: e.target.value
+                                    }).catch(err => console.error("Immediate description learning failed", err));
+                                  }
+                                }}
                                 className="w-full border-2 border-slate-100 rounded-3xl px-8 py-5 text-lg font-bold focus:border-indigo-600 focus:ring-0 transition-all bg-slate-50 outline-none"
                                 placeholder="Categorization description..."
                               />
@@ -1027,9 +1444,18 @@ function App() {
                                       <select 
                                         value={formData?.line_items?.[0]?.nominal_code_id || 5000} 
                                         onChange={(e) => {
+                                          const nominalId = parseInt(e.target.value);
                                           const currentLines = formData.line_items || [{description: '', unit_net: 0, vat_rate_id: 1, nominal_code_id: 5000}];
-                                          const newLines = [{...currentLines[0], nominal_code_id: parseInt(e.target.value)}];
+                                          const newLines = [{...currentLines[0], nominal_code_id: nominalId}];
                                           setFormData({...formData, line_items: newLines});
+
+                                          // 💡 IMMEDIATE LEARNING: Link this nominal code to the supplier
+                                          if (formData.supplier_id) {
+                                            axios.post(`${API_BASE}/learn-supplier`, {
+                                              supplier_id: formData.supplier_id,
+                                              nominal_id: nominalId
+                                            }).catch(err => console.error("Immediate nominal learning failed", err));
+                                          }
                                         }}
                                         className="w-full bg-white border border-amber-100 rounded-2xl pl-5 pr-12 py-4 text-lg font-bold text-slate-900 focus:ring-2 focus:ring-amber-400 outline-none appearance-none cursor-pointer shadow-sm"
                                       >
@@ -1076,7 +1502,14 @@ function App() {
                               {/* RIGHT COLUMN: Summary Stacking */}
                               <div className="space-y-6">
                                   <div className="space-y-1">
-                                    <label className="text-xs font-black uppercase tracking-widest text-amber-700 block opacity-80">Sub-Total (Net)</label>
+                                    <div className="flex justify-between items-center">
+                                      <label className="text-xs font-black uppercase tracking-widest text-amber-700 block opacity-80">Sub-Total (Net)</label>
+                                      {(parseFloat(formData?.line_items?.[0]?.unit_net) === 0 || isNaN(parseFloat(formData?.line_items?.[0]?.unit_net))) && (
+                                        <button onClick={() => handleCalc('net')} className="text-[10px] font-black text-indigo-600 uppercase tracking-widest hover:underline flex items-center gap-1">
+                                          <RotateCcw size={10} /> Calc
+                                        </button>
+                                      )}
+                                    </div>
                                     <div className="flex items-center gap-1 border-b border-amber-200 pb-1">
                                       <span className="text-lg font-bold text-amber-600">
                                         {formData.currency_code === 'USD' ? '$' : 
@@ -1099,7 +1532,14 @@ function App() {
                                   </div>
 
                                   <div className="space-y-1">
-                                    <label className="text-xs font-black uppercase tracking-widest text-amber-700 block opacity-80">VAT Amount</label>
+                                    <div className="flex justify-between items-center">
+                                      <label className="text-xs font-black uppercase tracking-widest text-amber-700 block opacity-80">VAT Amount</label>
+                                      {(parseFloat(formData?.vat_total) === 0 || isNaN(parseFloat(formData?.vat_total))) && (
+                                        <button onClick={() => handleCalc('vat')} className="text-[10px] font-black text-indigo-600 uppercase tracking-widest hover:underline flex items-center gap-1">
+                                          <RotateCcw size={10} /> Calc
+                                        </button>
+                                      )}
+                                    </div>
                                     <div className={`flex items-center gap-1 border-b pb-1 transition-colors ${isVatInvalid ? 'border-rose-500' : 'border-amber-200'}`}>
                                       <span className={`text-lg font-bold ${isVatInvalid ? 'text-rose-500' : 'text-amber-600'}`}>
                                         {formData.currency_code === 'USD' ? '$' : 
@@ -1120,9 +1560,16 @@ function App() {
                                 </div>
 
                                   <div className="space-y-1 pt-2">
-                                    <div className={`flex items-center gap-2 transition-colors ${isTotalInvalid ? 'text-rose-600' : 'text-amber-700'}`}>
-                                      <ShieldCheck size={14} className={isTotalInvalid ? 'animate-pulse' : ''} />
-                                      <label className="text-xs font-black uppercase tracking-widest block leading-none">Total</label>
+                                    <div className="flex justify-between items-center">
+                                      <div className={`flex items-center gap-2 transition-colors ${isTotalInvalid ? 'text-rose-600' : 'text-amber-700'}`}>
+                                        <ShieldCheck size={14} className={isTotalInvalid ? 'animate-pulse' : ''} />
+                                        <label className="text-xs font-black uppercase tracking-widest block leading-none">Total</label>
+                                      </div>
+                                      {(parseFloat(formData?.total) === 0 || isNaN(parseFloat(formData?.total))) && (
+                                        <button onClick={() => handleCalc('total')} className="text-[10px] font-black text-indigo-600 uppercase tracking-widest hover:underline flex items-center gap-1">
+                                          <RotateCcw size={10} /> Calc
+                                        </button>
+                                      )}
                                     </div>
                                     <div className={`flex items-center gap-1 border-b pb-1 transition-colors ${isTotalInvalid ? 'border-rose-500' : 'border-transparent'}`}>
                                       <span className={`text-lg font-bold ${isTotalInvalid ? 'text-rose-500' : 'text-amber-600'}`}>
@@ -1147,7 +1594,29 @@ function App() {
                             </div>
                           </div>
 
-                          <div className="pt-4 flex flex-col items-center gap-4">
+                          <div className="pt-4 flex flex-col items-center gap-4 border-t border-slate-50 mt-4">
+                            <div className="w-full flex items-center justify-between px-2 text-[10px] font-black uppercase tracking-widest text-slate-400">
+                                <div className="flex items-center gap-2">
+                                  <Zap size={14} className="text-indigo-500" />
+                                  <span>Model: <span className="text-slate-900">{formData.model_used || 'Auto'}</span></span>
+                                </div>
+                                <div className="flex items-center gap-3">
+                                   <select 
+                                      value={selectedModelForReprocess}
+                                      onChange={(e) => setSelectedModelForReprocess(parseInt(e.target.value))}
+                                      className="bg-transparent border-none outline-none text-indigo-600 cursor-pointer font-black"
+                                   >
+                                      <option value="0">Default Model</option>
+                                      {aiModels.map(m => <option key={m.id} value={m.id}>{m.modelName}</option>)}
+                                   </select>
+                                   <button 
+                                      onClick={() => addToExtractionQueue(currentInvoice, selectedModelForReprocess, true)}
+                                      className="flex items-center gap-1.5 hover:text-indigo-600 transition-colors"
+                                   >
+                                      <RotateCcw size={14} /> Reprocess
+                                   </button>
+                                </div>
+                            </div>
                             {formData?._stats?.processing_time && (
                               <div className="flex items-center gap-6 text-[10px] font-black uppercase tracking-widest text-slate-400">
                                  <div className="flex items-center gap-1.5">
@@ -1331,6 +1800,91 @@ function App() {
                  <button onClick={createNewSupplier} className="flex-2 py-4 bg-indigo-600 text-white rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all flex items-center justify-center gap-2">
                     {loading ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
                     Create Supplier
+                 </button>
+              </div>
+           </div>
+        </div>
+      )}
+
+      {/* ADD/EDIT AI MODEL MODAL */}
+      {showAddModel && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-6">
+           <div className="bg-white rounded-[3rem] shadow-2xl max-w-2xl w-full p-12 animate-in zoom-in-95 duration-200">
+              <div className="flex justify-between items-start mb-10">
+                <div>
+                  <h3 className="text-3xl font-black text-slate-900 leading-tight mb-2">{editingModel?.id ? 'Edit' : 'Add'} AI Model</h3>
+                  <p className="text-sm font-bold text-slate-400 uppercase tracking-widest">Configuration & API Access</p>
+                </div>
+              </div>
+              
+              <div className="grid grid-cols-2 gap-8">
+                 <div className="space-y-3">
+                    <label className="text-[10px] font-black uppercase tracking-widest text-indigo-600 block">Provider Name</label>
+                    <input 
+                      type="text"
+                      value={editingModel.providerName}
+                      onChange={(e) => setEditingModel({...editingModel, providerName: e.target.value})}
+                      className="w-full border-2 border-slate-100 rounded-3xl px-6 py-4 text-lg font-bold focus:border-indigo-600 focus:ring-0 outline-none bg-slate-50"
+                      placeholder="e.g. Google, X.AI, OpenAI"
+                    />
+                 </div>
+                 <div className="space-y-3">
+                    <label className="text-[10px] font-black uppercase tracking-widest text-indigo-600 block">Model Name</label>
+                    <input 
+                      type="text"
+                      value={editingModel.modelName}
+                      onChange={(e) => setEditingModel({...editingModel, modelName: e.target.value})}
+                      className="w-full border-2 border-slate-100 rounded-3xl px-6 py-4 text-lg font-bold focus:border-indigo-600 focus:ring-0 outline-none bg-slate-50"
+                      placeholder="e.g. gemini-1.5-flash, grok-4.3"
+                    />
+                 </div>
+                 <div className="space-y-3 col-span-2">
+                    <label className="text-[10px] font-black uppercase tracking-widest text-indigo-600 block">Host URL</label>
+                    <input 
+                      type="text"
+                      value={editingModel.hostUrl}
+                      onChange={(e) => setEditingModel({...editingModel, hostUrl: e.target.value})}
+                      className="w-full border-2 border-slate-100 rounded-3xl px-6 py-4 text-lg font-bold focus:border-indigo-600 focus:ring-0 outline-none bg-slate-50"
+                      placeholder="https://api.x.ai or https://generativelanguage.googleapis.com"
+                    />
+                 </div>
+                 <div className="space-y-3 col-span-2">
+                    <label className="text-[10px] font-black uppercase tracking-widest text-indigo-600 block">API Key</label>
+                    <input 
+                      type="password"
+                      value={editingModel.apiKey}
+                      onChange={(e) => setEditingModel({...editingModel, apiKey: e.target.value})}
+                      className="w-full border-2 border-slate-100 rounded-3xl px-6 py-4 text-lg font-bold focus:border-indigo-600 focus:ring-0 outline-none bg-slate-50"
+                      placeholder="••••••••••••••••"
+                    />
+                 </div>
+                 
+                 <div className="col-span-2 flex gap-8">
+                   <label className="flex items-center gap-3 cursor-pointer">
+                      <input 
+                        type="checkbox" 
+                        checked={editingModel.isDefault}
+                        onChange={(e) => setEditingModel({...editingModel, isDefault: e.target.checked})}
+                        className="w-5 h-5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="text-xs font-black uppercase tracking-widest text-slate-700">Set as Default Model</span>
+                   </label>
+                   <label className="flex items-center gap-3 cursor-pointer">
+                      <input 
+                        type="checkbox" 
+                        checked={editingModel.useReasoning}
+                        onChange={(e) => setEditingModel({...editingModel, useReasoning: e.target.checked})}
+                        className="w-5 h-5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="text-xs font-black uppercase tracking-widest text-slate-700">Reasoning Enabled (Grok-4.3)</span>
+                   </label>
+                 </div>
+              </div>
+              
+              <div className="mt-12 flex gap-4">
+                 <button onClick={() => setShowAddModel(false)} className="flex-1 py-4 bg-slate-100 text-slate-600 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-slate-200 transition-all">Cancel</button>
+                 <button onClick={() => saveAiModel(editingModel)} className="flex-2 py-4 bg-indigo-600 text-white rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all flex items-center justify-center gap-2">
+                    <Save size={16} /> Save Configuration
                  </button>
               </div>
            </div>

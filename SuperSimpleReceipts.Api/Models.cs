@@ -16,6 +16,7 @@ namespace SuperSimpleReceipts.Api.Models
         public DbSet<AppConfig> AppConfigs { get; set; }
         public DbSet<InboxItem> InboxItems { get; set; }
         public DbSet<PromptConfig> PromptConfigs { get; set; }
+        public DbSet<AiModelConfig> AiModels { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -25,7 +26,33 @@ namespace SuperSimpleReceipts.Api.Models
             modelBuilder.Entity<AppConfig>().HasKey(a => a.Key);
             modelBuilder.Entity<InboxItem>().HasKey(i => i.Id);
             modelBuilder.Entity<PromptConfig>().HasKey(p => p.FieldKey);
+            modelBuilder.Entity<AiModelConfig>().HasKey(a => a.Id);
         }
+    }
+
+    [Table("ai_models")]
+    public class AiModelConfig
+    {
+        [Column("id")]
+        public int Id { get; set; }
+        
+        [Column("provider_name")]
+        public string ProviderName { get; set; } = string.Empty; // e.g., "Google", "X.AI"
+        
+        [Column("host_url")]
+        public string HostUrl { get; set; } = string.Empty;
+        
+        [Column("api_key")]
+        public string ApiKey { get; set; } = string.Empty;
+        
+        [Column("model_name")]
+        public string ModelName { get; set; } = string.Empty;
+        
+        [Column("is_default")]
+        public bool IsDefault { get; set; }
+        
+        [Column("use_reasoning")]
+        public bool UseReasoning { get; set; }
     }
 
     [Table("processed_invoices")]
@@ -42,6 +69,12 @@ namespace SuperSimpleReceipts.Api.Models
         
         [Column("extracted_data")]
         public string? ExtractedData { get; set; }
+
+        [Column("extracted_model")]
+        public string? ExtractedModel { get; set; }
+
+        [Column("google_drive_file_id")]
+        public string? GoogleDriveFileId { get; set; }
         
         [Column("processed_at")]
         public DateTime ProcessedAt { get; set; } = DateTime.UtcNow;
@@ -103,6 +136,9 @@ namespace SuperSimpleReceipts.Api.Models
         
         [Column("extracted_data")]
         public string? ExtractedData { get; set; }
+
+        [Column("extracted_model")]
+        public string? ExtractedModel { get; set; }
         
         [Column("date_added")]
         public DateTime DateAdded { get; set; } = DateTime.UtcNow;
