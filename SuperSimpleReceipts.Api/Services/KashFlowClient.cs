@@ -111,11 +111,14 @@ namespace SuperSimpleReceipts.Api.Services
             var doc = await SoapRequestAsync("GetCurrencies", "");
             XNamespace ns = "KashFlow";
             
-            return doc.Descendants(ns + "Currency")
+            var items = doc.Descendants(ns + "Currencies").ToList();
+            Console.WriteLine($"🔍 KashFlow: Found {items.Count} currencies.");
+
+            return items
                 .Select(c => new {
-                    Id = int.Parse(c.Element(ns + "Id")?.Value ?? c.Element(ns + "ID")?.Value ?? "0"),
-                    Code = c.Element(ns + "Code")?.Value,
-                    Name = c.Element(ns + "Name")?.Value
+                    ID = int.Parse(c.Element(ns + "CurrencyId")?.Value ?? c.Element(ns + "CurrencyID")?.Value ?? "0"),
+                    Code = c.Element(ns + "CurrencyCode")?.Value,
+                    Name = c.Element(ns + "CurrencyCode")?.Value // KashFlow doesn't return a separate Name field in this call
                 })
                 .Cast<dynamic>()
                 .ToList();
@@ -169,12 +172,12 @@ namespace SuperSimpleReceipts.Api.Services
 
                     linesXml.Append($@"
                         <anyType xsi:type=""ReceiptLine2"">
-                            <Quantity>{(decimal)(line["quantity"] ?? line["Quantity"] ?? 1)}</Quantity>
+                            <Quantity>1</Quantity>
                             <Description>{System.Security.SecurityElement.Escape((string)(line["description"] ?? line["Description"] ?? ""))}</Description>
                             <Rate>{lineNet}</Rate>
                             <ChargeType>{(int)(line["nominal_code_id"] ?? line["ChargeType"] ?? 5000)}</ChargeType>
                             <VatRate>{(decimal)(line["vat_rate_percentage"] ?? 0)}</VatRate>
-                            <VatAmount>{lineVat}</VatAmount>
+                            <VatAmount>{(decimal)(line["vat_total"] ?? line["VatAmount"] ?? 0)}</VatAmount>
                         </anyType>");
                 }
             }
@@ -194,7 +197,6 @@ namespace SuperSimpleReceipts.Api.Services
                     <SupplierId>{(int)(receipt["supplier_id"] ?? receipt["SupplierId"] ?? receipt["SupplierID"] ?? 0)}</SupplierId>
                     <SupplierReference>{System.Security.SecurityElement.Escape((string)(receipt["reference"] ?? receipt["Reference"] ?? ""))}</SupplierReference>
                     <CurrencyCode>{(string)(receipt["currency_code"] ?? receipt["CurrencyCode"] ?? "GBP")}</CurrencyCode>
-                    <ExchangeRate>{(decimal)(receipt["exchange_rate"] ?? receipt["ExchangeRate"] ?? 1.0)}</ExchangeRate>
                     <NetAmount>{netTotal}</NetAmount>
                     <VATAmount>{vatTotal}</VATAmount>
                     <Lines xmlns:xsi=""{xsi.NamespaceName}"">

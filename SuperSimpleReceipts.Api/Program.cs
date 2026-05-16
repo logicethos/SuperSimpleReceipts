@@ -18,7 +18,7 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
 // DB Context
-var dbPath = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "kashflow_learning.db");
+var dbPath = Path.Combine(Directory.GetCurrentDirectory(), "kashflow_learning.db");
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite($"Data Source={dbPath}"));
 
@@ -29,6 +29,7 @@ builder.Services.AddScoped<KashFlowClient>(sp =>
         builder.Configuration["KASHFLOW_PASSWORD"]
     ));
 builder.Services.AddScoped<AiProcessor>();
+builder.Services.AddScoped<GoogleDriveService>();
 
 // CORS
 builder.Services.AddCors(options =>
@@ -38,6 +39,13 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+
+// Auto-initialize Database
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    db.Database.EnsureCreated();
+}
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
