@@ -45,6 +45,40 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.EnsureCreated();
+
+    // 🛡️ MANUAL SCHEMA UPDATES (To follow GEMINI.md mandate: Never Reset Database)
+    try {
+        var conn = db.Database.GetDbConnection();
+        conn.Open();
+        using (var cmd = conn.CreateCommand()) {
+            // Check for google_drive_file_id
+            cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('processed_invoices') WHERE name='google_drive_file_id';";
+            if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) {
+                Console.WriteLine("🛠️ DB: Adding 'google_drive_file_id' column...");
+                cmd.CommandText = "ALTER TABLE processed_invoices ADD COLUMN google_drive_file_id TEXT;";
+                cmd.ExecuteNonQuery();
+            }
+
+            // Check for invoice_date
+            cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('processed_invoices') WHERE name='invoice_date';";
+            if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) {
+                Console.WriteLine("🛠️ DB: Adding 'invoice_date' column...");
+                cmd.CommandText = "ALTER TABLE processed_invoices ADD COLUMN invoice_date TEXT;";
+                cmd.ExecuteNonQuery();
+            }
+
+            // Check for supplier_name
+            cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('processed_invoices') WHERE name='supplier_name';";
+            if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) {
+                Console.WriteLine("🛠️ DB: Adding 'supplier_name' column...");
+                cmd.CommandText = "ALTER TABLE processed_invoices ADD COLUMN supplier_name TEXT;";
+                cmd.ExecuteNonQuery();
+            }
+        }
+        conn.Close();
+    } catch (Exception ex) {
+        Console.WriteLine($"⚠️ DB Migration Warning: {ex.Message}");
+    }
 }
 
 // Configure the HTTP request pipeline.

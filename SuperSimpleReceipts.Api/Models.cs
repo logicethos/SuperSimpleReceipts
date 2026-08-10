@@ -76,6 +76,12 @@ namespace SuperSimpleReceipts.Api.Models
         [Column("google_drive_file_id")]
         public string? GoogleDriveFileId { get; set; }
         
+        [Column("invoice_date")]
+        public DateTime? InvoiceDate { get; set; }
+
+        [Column("supplier_name")]
+        public string? SupplierName { get; set; }
+
         [Column("processed_at")]
         public DateTime ProcessedAt { get; set; } = DateTime.UtcNow;
     }

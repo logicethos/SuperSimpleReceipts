@@ -126,26 +126,48 @@ namespace SuperSimpleReceipts.Api.Services
 
         public async Task<int> InsertSupplierAsync(string name, string code = "", string vat = "", string email = "", string address = "", string website = "", string telephone = "", string postcode = "", int currencyId = 0, int nominalId = 0)
         {
+            // KashFlow InsertSupplier expects <supl> with Name/Code (not SupplierName/SupplierCode).
+            // DefaultNominalCode is not part of this SOAP type; local learning stores the preferred nominal.
+            string E(string? v) => System.Security.SecurityElement.Escape(v ?? "") ?? "";
             var body = $@"
-                <cust>
+                <supl>
                     <SupplierID>0</SupplierID>
-                    <SupplierName>{name}</SupplierName>
-                    <SupplierCode>{code}</SupplierCode>
-                    <VATNumber>{vat}</VATNumber>
-                    <Email>{email}</Email>
-                    <Website>{website}</Website>
-                    <Telephone>{telephone}</Telephone>
-                    <Address1>{address}</Address1>
-                    <PostCode>{postcode}</PostCode>
+                    <Code>{E(code)}</Code>
+                    <Name>{E(name)}</Name>
+                    <Contact></Contact>
+                    <Mobile></Mobile>
+                    <Fax></Fax>
+                    <Address1>{E(address)}</Address1>
+                    <Address2></Address2>
+                    <Address3></Address3>
+                    <Address4></Address4>
+                    <PostCode>{E(postcode)}</PostCode>
+                    <Telephone>{E(telephone)}</Telephone>
+                    <Website>{E(website)}</Website>
+                    <Email>{E(email)}</Email>
+                    <EC>0</EC>
+                    <VATNumber>{E(vat)}</VATNumber>
+                    <Notes></Notes>
                     <CurrencyID>{currencyId}</CurrencyID>
-                    <DefaultNominalCode>{nominalId}</DefaultNominalCode>
                     <PaymentTerms>30</PaymentTerms>
-                </cust>";
+                </supl>";
             
             var doc = await SoapRequestAsync("InsertSupplier", body);
             XNamespace ns = "KashFlow";
+            var status = doc.Descendants(ns + "Status").FirstOrDefault()?.Value;
+            var detail = doc.Descendants(ns + "StatusDetail").FirstOrDefault()?.Value;
             var result = doc.Descendants(ns + "InsertSupplierResult").FirstOrDefault()?.Value;
-            return int.TryParse(result, out var id) ? id : -1;
+
+            if (!string.Equals(status, "OK", StringComparison.OrdinalIgnoreCase) ||
+                !int.TryParse(result, out var id) || id <= 0)
+            {
+                throw new Exception(string.IsNullOrWhiteSpace(detail)
+                    ? $"KashFlow InsertSupplier failed (Status={status ?? "unknown"}, Result={result ?? "null"})."
+                    : detail);
+            }
+
+            _ = nominalId; // reserved for callers that also persist local SupplierDefaults
+            return id;
         }
 
         public async Task<int> InsertReceiptAsync(dynamic receipt)
@@ -203,6 +225,8 @@ namespace SuperSimpleReceipts.Api.Services
                         {linesXml}
                     </Lines>
                 </Receipt>";
+
+            Console.WriteLine($"📡 KashFlow: Sending InsertReceipt2 (Net: {netTotal}, VAT: {vatTotal}, Currency: {receipt["currency_code"] ?? "GBP"})");
 
             var doc = await SoapRequestAsync("InsertReceipt2", body);
             var result = doc.Descendants(ns + "InsertReceipt2Result").FirstOrDefault()?.Value;
