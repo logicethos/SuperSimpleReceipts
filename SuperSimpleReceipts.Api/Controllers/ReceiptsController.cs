@@ -127,6 +127,7 @@ namespace SuperSimpleReceipts.Api.Controllers
                 }
 
                 return Ok(new { 
+                    id = existingItem.Id,
                     data = JsonConvert.DeserializeObject<dynamic>(existingItem.ExtractedData),
                     model_used = existingItem.ExtractedModel
                 });
@@ -153,6 +154,59 @@ namespace SuperSimpleReceipts.Api.Controllers
                 nominal_code_id = defaults?.DefaultNominalId ?? 5000,
                 learned_description = defaults?.DefaultDescription ?? ""
             });
+        }
+
+        [HttpPost("suppliers")]
+        public async Task<IActionResult> CreateSupplier([FromBody] dynamic request)
+        {
+            try {
+                string name = ((string)request.name)?.Trim() ?? "";
+                string code = ((string)request.code)?.Trim() ?? "";
+                if (string.IsNullOrEmpty(name)) return BadRequest(new { error = "Supplier name is required." });
+                if (string.IsNullOrEmpty(code)) return BadRequest(new { error = "Supplier code is required." });
+
+                Console.WriteLine($"📡 API: Creating supplier '{name}' ({code})...");
+                int supplierId;
+                try {
+                    supplierId = await _kf.InsertSupplierAsync(
+                        name,
+                        code,
+                        (string)request.vat ?? "",
+                        (string)request.email ?? "",
+                        (string)request.address ?? "",
+                        (string)request.website ?? "",
+                        (string)request.telephone ?? "",
+                        (string)request.postcode ?? "",
+                        (int)(request.currency_id ?? 0),
+                        (int)(request.nominal_id ?? 0)
+                    );
+                } catch (Exception kfEx) {
+                    return StatusCode(502, new { error = kfEx.Message });
+                }
+
+                if (supplierId <= 0) {
+                    return StatusCode(502, new { error = "KashFlow did not return a supplier ID." });
+                }
+
+                // Seed local learning with the chosen default nominal
+                int nominalId = (int)(request.nominal_id ?? 0);
+                if (nominalId > 0) {
+                    var pref = await _db.SupplierDefaults.FindAsync(supplierId);
+                    if (pref == null) {
+                        _db.SupplierDefaults.Add(new SupplierDefault {
+                            SupplierId = supplierId,
+                            DefaultNominalId = nominalId,
+                            DefaultDescription = ""
+                        });
+                        await _db.SaveChangesAsync();
+                    }
+                }
+
+                return Ok(new { supplier_id = supplierId, name, code });
+            } catch (Exception e) {
+                Console.WriteLine($"❌ API: Create supplier failed: {e.Message}");
+                return StatusCode(500, new { error = e.Message });
+            }
         }
 
         [HttpPost("learn-supplier")]
@@ -319,9 +373,16 @@ namespace SuperSimpleReceipts.Api.Controllers
                 {
                     foreach (var line in lines)
                     {
-                        int vId = (int)(line["vat_rate_id"] ?? 1);
+                        int vId = (int)(line["vat_rate_id"] ?? line["VatRateId"] ?? 0);
                         var rateObj = vatRates.FirstOrDefault(r => (int)r.ID == vId);
-                        line["vat_rate_percentage"] = rateObj?.Rate ?? 0;
+                        
+                        // FALLBACK: If ID lookup failed but we have a default (1), try finding the 20% rate
+                        if (rateObj == null && vId == 1) rateObj = vatRates.FirstOrDefault(r => (decimal)r.Rate == 20m);
+                        
+                        decimal rate = rateObj?.Rate ?? 0;
+                        line["vat_rate_percentage"] = rate;
+                        
+                        Console.WriteLine($"   - Line: Net={line["unit_net"]}, VAT={line["vat_total"]}, Rate={rate}% (ID: {vId})");
                     }
                 }
 
@@ -348,9 +409,22 @@ namespace SuperSimpleReceipts.Api.Controllers
                     int sId = (int)(invoice.supplier_id ?? invoice.SupplierID);
                     string sName = (string)invoice.supplier_name ?? (string)invoice.SupplierName;
                     
+                    // 🛡️ RECOVERY: If name is still missing, lookup from KashFlow
+                    if (string.IsNullOrEmpty(sName)) {
+                        try {
+                            var allSuppliers = await _kf.GetSuppliersAsync();
+                            var match = allSuppliers.FirstOrDefault(s => (int)s.SupplierID == sId);
+                            if (match != null) sName = (string)match.Name;
+                        } catch {}
+                    }
+
+                    DateTime? confirmedInvoiceDate = null;
+                    string dateStr = (string)invoice.date ?? (string)invoice.Date;
+                    if (DateTime.TryParse(dateStr, out var parsedInvDate)) confirmedInvoiceDate = parsedInvDate;
+
                     // Construct a clean display object for the log
                     var logData = new JObject(invoice as JObject);
-                    if (logData["supplier_name"] == null) logData["supplier_name"] = sName;
+                    logData["supplier_name"] = sName; // Ensure it's never null
                     
                     string extJson = JsonConvert.SerializeObject(logData);
                     
@@ -367,6 +441,8 @@ namespace SuperSimpleReceipts.Api.Controllers
                         existingRecord.KashflowReceiptId = res;
                         existingRecord.ExtractedData = extJson;
                         existingRecord.ExtractedModel = (string)invoice?._stats?.model;
+                        existingRecord.SupplierName = sName;
+                        existingRecord.InvoiceDate = confirmedInvoiceDate;
                         existingRecord.ProcessedAt = DateTime.UtcNow;
                     }
                     else
@@ -377,6 +453,8 @@ namespace SuperSimpleReceipts.Api.Controllers
                             KashflowReceiptId = res,
                             ExtractedData = extJson,
                             ExtractedModel = (string)invoice?._stats?.model,
+                            SupplierName = sName,
+                            InvoiceDate = confirmedInvoiceDate,
                             ProcessedAt = DateTime.UtcNow
                         });
                     }
@@ -417,12 +495,8 @@ namespace SuperSimpleReceipts.Api.Controllers
                             {
                                 byte[] fileBytes = Convert.FromBase64String(item.Data!);
                                 
-                                // 1. Extract invoice date for folder organization
-                                DateTime? invoiceDate = null;
-                                string dateStr = (string)invoice.date ?? (string)invoice.Date;
-                                if (DateTime.TryParse(dateStr, out var parsedDate)) {
-                                    invoiceDate = parsedDate;
-                                }
+                                // 1. Use the confirmed invoice date for folder organization
+                                DateTime? targetFolderDate = confirmedInvoiceDate;
 
                                 // 2. Construct formatted filename: [CODE]-yyyy-mm-dd-[inv no].pdf
                                 string sCode = "UNK";
@@ -433,7 +507,7 @@ namespace SuperSimpleReceipts.Api.Controllers
                                 } catch {}
 
                                 string reference = (string)invoice.reference ?? (string)invoice.Reference ?? "NOREF";
-                                string datePart = invoiceDate?.ToString("yyyy-MM-dd") ?? "NODATE";
+                                string datePart = targetFolderDate?.ToString("yyyy-MM-dd") ?? "NODATE";
                                 string extension = Path.GetExtension(item.Filename) ?? ".pdf";
                                 if (string.IsNullOrEmpty(extension)) extension = ".pdf";
                                 
@@ -442,7 +516,7 @@ namespace SuperSimpleReceipts.Api.Controllers
                                 formattedFilename = Regex.Replace(formattedFilename, @"[\\/:*?""<>|]", "_");
 
                                 Console.WriteLine($"📤 API: Uploading to Google Drive as {formattedFilename}...");
-                                string driveId = await _gdrive.UploadFileAsync(fileBytes, formattedFilename, item.MimeType!, invoiceDate);
+                                string driveId = await _gdrive.UploadFileAsync(fileBytes, formattedFilename, item.MimeType!, targetFolderDate);
                                 Console.WriteLine($"✅ API: Google Drive upload successful.");
 
                                 // Update the processed record with the drive ID
@@ -614,7 +688,16 @@ namespace SuperSimpleReceipts.Api.Controllers
         {
             Console.WriteLine("📥 API: Fetching processing logs...");
             var logs = await _db.ProcessedInvoices.OrderByDescending(p => p.ProcessedAt).ToListAsync();
-            return Ok(logs);
+            return Ok(logs.Select(p => new {
+                hash = p.FileHash,
+                filename = p.Filename,
+                receipt_id = p.KashflowReceiptId,
+                date = p.ProcessedAt,
+                invoice_date = p.InvoiceDate,
+                supplier_name = p.SupplierName,
+                data = JsonConvert.DeserializeObject<dynamic>(p.ExtractedData ?? "{}"),
+                drive_id = p.GoogleDriveFileId
+            }));
         }
     }
 }

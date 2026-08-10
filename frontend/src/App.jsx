@@ -53,6 +53,7 @@ function App() {
   
   // New Supplier Dialog State
   const [showSupplierModal, setShowSupplierModal] = useState(false);
+  const [supplierModalError, setSupplierModalError] = useState(null);
   const [newSupplierData, setNewSupplierModalData] = useState({ 
     name: '', code: '', vat: '', email: '', address: '',
     website: '', telephone: '', postcode: '', currency_id: 0, nominal_id: 5000
@@ -490,20 +491,35 @@ function App() {
     }
   };
 
+  const [logSortBy, setLogSortBy] = useState('submission'); // 'submission' or 'invoice'
+
   const fetchLog = async () => {
     try {
       const res = await axios.get(`${API_BASE}/log`);
       setLogData(res.data.map(item => ({
-        hash: item.fileHash,
+        hash: item.hash,
         filename: item.filename,
-        receipt_id: item.kashflowReceiptId,
-        date: item.processedAt,
-        data: JSON.parse(item.extractedData),
-        drive_id: item.googleDriveFileId
+        receipt_id: item.receipt_id,
+        date: item.date, // submission date
+        invoice_date: item.invoice_date,
+        supplier_name: item.supplier_name,
+        data: item.data,
+        drive_id: item.drive_id
       })));
     } catch (err) {
       console.error("Failed to fetch log", err);
     }
+  };
+
+  const getSortedLogData = () => {
+    return [...logData].sort((a, b) => {
+      if (logSortBy === 'invoice') {
+        const dateA = new Date(a.invoice_date || a.date);
+        const dateB = new Date(b.invoice_date || b.date);
+        return dateB - dateA;
+      }
+      return new Date(b.date) - new Date(a.date);
+    });
   };
 
   const addToExtractionQueue = (invoice, modelId = 0, force = false) => {
@@ -611,7 +627,13 @@ function App() {
              });
 
              // Store under BOTH IDs during the transition to be safe
-             const formatted = formatExtractedData(res.data);
+             const extractedData = res.data.data || res.data;
+             const formatted = {
+                ...formatExtractedData(extractedData),
+                inbox_id: realId,
+                model_used: res.data.model_used
+             };
+             
              setExtractionResults(prev => ({ 
                 ...prev, 
                 [realId]: formatted,
@@ -655,6 +677,11 @@ function App() {
   };
 
   const createNewSupplier = async () => {
+    setSupplierModalError(null);
+    if (!newSupplierData.name?.trim() || !newSupplierData.code?.trim()) {
+      setSupplierModalError('Name and supplier code are required.');
+      return;
+    }
     setLoading(true);
     try {
       const res = await axios.post(`${API_BASE}/suppliers`, { 
@@ -689,10 +716,13 @@ function App() {
         supplier_id: res.data.supplier_id,
         line_items: newLines
       }));
+      setSupplierModalError(null);
       setShowSupplierModal(false);
       setStatus({ type: 'success', message: `Supplier '${res.data.name}' created!` });
     } catch (err) {
-      setStatus({ type: 'error', message: 'Failed to create supplier.' });
+      const msg = err.response?.data?.error || err.response?.data?.title || err.message || 'Failed to create supplier.';
+      setSupplierModalError(msg);
+      setStatus({ type: 'error', message: msg });
     }
     setLoading(false);
   };
@@ -709,15 +739,18 @@ function App() {
       const payload = {
         invoice: {
           supplier_id: formData.supplier_id,
+          supplier_name: formData.supplier_name,
           date: formData.date,
           reference: formData.reference,
           currency_code: formData.currency_code || 'GBP',
+          vat_total: formData.vat_total,
+          total: formData.total,
           // exchange_rate removed to let KashFlow handle it
           lines: formData.line_items.map(l => ({
             ...l,
             quantity: 1, // Always 1
             unit_net: l.unit_net || 0,
-            vat_rate_id: l.vat_rate_id || 1,
+            vat_rate_id: l.vat_rate_id, // Remove || 1 to avoid invalid ID matching
             nominal_code_id: l.nominal_code_id || 5000
           }))
         },
@@ -1059,9 +1092,22 @@ function App() {
                    <h2 className="text-3xl font-black text-slate-900 leading-tight">Submission Log</h2>
                    <p className="text-slate-400 font-bold uppercase tracking-[0.2em] text-[10px] mt-2">History of KashFlow Exports</p>
                 </div>
-                <button onClick={() => setShowLog(false)} className="p-2 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200 transition-colors">
-                   <X size={20} />
-                </button>
+                <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-2 bg-slate-100 px-4 py-2 rounded-xl border border-slate-200">
+                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Sort By:</label>
+                    <select 
+                      value={logSortBy}
+                      onChange={(e) => setLogSortBy(e.target.value)}
+                      className="bg-transparent border-none outline-none text-[10px] font-black uppercase tracking-widest text-indigo-600 cursor-pointer"
+                    >
+                      <option value="submission">Submission Date</option>
+                      <option value="invoice">Invoice Date</option>
+                    </select>
+                  </div>
+                  <button onClick={() => setShowLog(false)} className="p-2 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200 transition-colors">
+                     <X size={20} />
+                  </button>
+                </div>
              </div>
 
              <div className="space-y-3">
@@ -1070,7 +1116,7 @@ function App() {
                     <p className="text-slate-400 font-bold uppercase tracking-widest">No submissions recorded yet.</p>
                   </div>
                 ) : (
-                  logData.map((log, idx) => (
+                  getSortedLogData().map((log, idx) => (
                     <div key={log.hash} className="group">
                       <div 
                         onClick={() => setExpandedLogHash(expandedLogHash === log.hash ? null : log.hash)}
@@ -1082,7 +1128,7 @@ function App() {
                             </div>
                             <div className="flex-1 min-w-0">
                                <div className="flex items-center gap-3">
-                                  <h3 className="text-sm font-black text-slate-800 truncate">{log.data?.supplier_name || 'Unknown Supplier'}</h3>
+                                  <h3 className="text-sm font-black text-slate-800 truncate">{log.supplier_name || 'Unknown Supplier'}</h3>
                                   <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest bg-slate-50 px-2 py-0.5 rounded-full border border-slate-100">ID: #{log.receipt_id}</span>
                                </div>
                                <div className="flex items-center gap-2 mt-0.5">
@@ -1104,9 +1150,16 @@ function App() {
                                 <Globe size={14} /> Drive
                               </a>
                             )}
-                            <div className="text-right">
-                                <p className="text-xs font-black text-slate-900">{new Date(log.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</p>
-                                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{new Date(log.date).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</p>
+                            <div className="text-right flex items-center gap-4">
+                                <div>
+                                   <p className="text-[8px] font-black text-slate-300 uppercase tracking-widest leading-none mb-1">Invoice</p>
+                                   <p className="text-xs font-black text-slate-900 leading-none">{log.invoice_date ? new Date(log.invoice_date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '---'}</p>
+                                </div>
+                                <div className="w-px h-6 bg-slate-100"></div>
+                                <div>
+                                   <p className="text-[8px] font-black text-slate-300 uppercase tracking-widest leading-none mb-1">Submitted</p>
+                                   <p className="text-xs font-black text-slate-600 leading-none">{new Date(log.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</p>
+                                </div>
                             </div>
                          </div>
                       </div>
@@ -1331,6 +1384,7 @@ function App() {
                                       currency_id: metadata.currencies.find(c => c.code === formData.currency_code)?.id || 0,
                                     nominal_id: formData.line_items?.[0]?.nominal_code_id || 5000
                                   });
+                                  setSupplierModalError(null);
                                   setShowSupplierModal(true);
                                   handleDeepScan();
                                 }} 
@@ -1795,9 +1849,16 @@ function App() {
                  </div>
               </div>
               
+              {supplierModalError && (
+                <div className="mb-8 flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm font-bold text-rose-700">
+                  <AlertCircle size={18} className="mt-0.5 shrink-0" />
+                  <span className="normal-case tracking-normal">{supplierModalError}</span>
+                </div>
+              )}
+
               <div className="mt-12 flex gap-4">
-                 <button onClick={() => setShowSupplierModal(false)} className="flex-1 py-4 bg-slate-100 text-slate-600 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-slate-200 transition-all">Cancel</button>
-                 <button onClick={createNewSupplier} className="flex-2 py-4 bg-indigo-600 text-white rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all flex items-center justify-center gap-2">
+                 <button onClick={() => { setSupplierModalError(null); setShowSupplierModal(false); }} className="flex-1 py-4 bg-slate-100 text-slate-600 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-slate-200 transition-all">Cancel</button>
+                 <button onClick={createNewSupplier} disabled={loading} className="flex-2 py-4 bg-indigo-600 text-white rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all flex items-center justify-center gap-2 disabled:opacity-60">
                     {loading ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
                     Create Supplier
                  </button>
@@ -1893,7 +1954,7 @@ function App() {
 
       {/* STATUS SYSTEM */}
       {status && status.message && (
-        <div className={`fixed bottom-10 left-1/2 -translate-x-1/2 px-10 py-5 flex items-center gap-6 text-sm font-black uppercase tracking-widest z-50 rounded-[2rem] shadow-2xl border ${status.type === 'success' ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-rose-600 text-white border-rose-400'} animate-in slide-in-from-bottom-10 fade-in transition-all duration-300 ${isFading ? 'opacity-0 translate-y-10 scale-95' : 'opacity-100 scale-100'}`}>
+        <div className={`fixed bottom-10 left-1/2 -translate-x-1/2 px-10 py-5 flex items-center gap-6 text-sm font-black uppercase tracking-widest z-[200] rounded-[2rem] shadow-2xl border ${status.type === 'success' ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-rose-600 text-white border-rose-400'} animate-in slide-in-from-bottom-10 fade-in transition-all duration-300 ${isFading ? 'opacity-0 translate-y-10 scale-95' : 'opacity-100 scale-100'}`}>
           <div className="flex items-center gap-4">
             {status.type === 'success' ? <CheckCircle size={24} /> : <AlertCircle size={24} />}
             {status.message}
