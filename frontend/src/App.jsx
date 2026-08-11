@@ -28,19 +28,22 @@ function App() {
   useEffect(() => {
     if (status) {
       setIsFading(false);
-      const fadeTimer = setTimeout(() => {
-        setIsFading(true);
-      }, 2700); // Start fade slightly before removal
+      // Keep errors on screen until dismissed; auto-hide successes.
+      if (status.type !== 'error') {
+        const fadeTimer = setTimeout(() => {
+          setIsFading(true);
+        }, 2700);
 
-      const removeTimer = setTimeout(() => {
-        setStatus(null);
-        setIsFading(false);
-      }, 3000);
+        const removeTimer = setTimeout(() => {
+          setStatus(null);
+          setIsFading(false);
+        }, 3000);
 
-      return () => {
-        clearTimeout(fadeTimer);
-        clearTimeout(removeTimer);
-      };
+        return () => {
+          clearTimeout(fadeTimer);
+          clearTimeout(removeTimer);
+        };
+      }
     }
   }, [status]);
   const [showSettings, setShowSettings] = useState(false);
@@ -103,7 +106,9 @@ function App() {
         setGdriveConfig(prev => ({ ...prev, client_id: res.data.client_id }));
       }
       if (res.data.token_invalid) {
-        setStatus({ type: 'error', message: 'Google Drive login expired. Reconnect in Settings.' });
+        setStatus({ type: 'error', message: 'Google Drive login expired. Opening Google sign-in…' });
+        setGdriveConnected(false);
+        await connectGDrive();
       }
     } catch (err) {
       console.error("Failed to fetch GDrive status", err);
@@ -733,8 +738,11 @@ function App() {
   const handlePost = async () => {
     // 🛡️ GOOGLE DRIVE CONNECTIVITY CHECK
     if (!gdriveConnected) {
-      const proceed = window.confirm("Google Drive is not connected. This receipt will be posted to KashFlow, but the PDF will NOT be archived in Google Drive. Do you want to continue?");
-      if (!proceed) return;
+      const loginNow = window.confirm("Google Drive is not connected. Log in to Google Drive now?\n\nClick Cancel to post to KashFlow without archiving the PDF.");
+      if (loginNow) {
+        await connectGDrive();
+        return;
+      }
     }
 
     setLoading(true);
@@ -764,7 +772,16 @@ function App() {
       };
       const confirmRes = await axios.post(`${API_BASE}/confirm`, payload);
       if (confirmRes.data?.drive_error) {
-        setStatus({ type: 'error', message: `Posted to KashFlow, but Drive upload failed: ${confirmRes.data.drive_error}` });
+        const driveMsg = confirmRes.data.drive_error;
+        setGdriveConnected(false);
+        setStatus({ type: 'error', message: `Posted to KashFlow, but Google Drive upload failed: ${driveMsg}` });
+        if (confirmRes.data.drive_auth_error) {
+          const loginNow = window.confirm("Google Drive needs you to log in again. The receipt was posted to KashFlow.\n\nOpen Google sign-in now?");
+          if (loginNow) {
+            await connectGDrive();
+            return;
+          }
+        }
       } else {
         setStatus({ type: 'success', message: 'Receipt posted to KashFlow.' });
       }
@@ -825,10 +842,15 @@ function App() {
         
         <div className="flex items-center gap-6">
           <div className="hidden lg:flex items-center gap-4 text-slate-400">
-            <div className="flex items-center gap-2 bg-emerald-50 text-emerald-700 px-3 py-1.5 rounded-full border border-emerald-100/50">
-               <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
-               <span className="text-xs font-bold tracking-tight">Active Sync</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => gdriveConnected ? setShowSettings(true) : connectGDrive()}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-full border ${gdriveConnected ? 'bg-emerald-50 text-emerald-700 border-emerald-100/50' : 'bg-rose-50 text-rose-700 border-rose-100'}`}
+              title={gdriveConnected ? 'Google Drive connected' : 'Google Drive not connected — click to log in'}
+            >
+               <div className={`w-2 h-2 rounded-full ${gdriveConnected ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`}></div>
+               <span className="text-xs font-bold tracking-tight">{gdriveConnected ? 'Drive Connected' : 'Drive Offline'}</span>
+            </button>
             <button 
               onClick={handleCopyEmail}
               className={`flex items-center gap-2 text-sm font-semibold transition-all duration-300 px-3 py-1.5 rounded-xl ${copied ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100' : 'text-slate-500 hover:bg-slate-100'}`}
@@ -1961,11 +1983,21 @@ function App() {
 
       {/* STATUS SYSTEM */}
       {status && status.message && (
-        <div className={`fixed bottom-10 left-1/2 -translate-x-1/2 px-10 py-5 flex items-center gap-6 text-sm font-black uppercase tracking-widest z-[200] rounded-[2rem] shadow-2xl border ${status.type === 'success' ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-rose-600 text-white border-rose-400'} animate-in slide-in-from-bottom-10 fade-in transition-all duration-300 ${isFading ? 'opacity-0 translate-y-10 scale-95' : 'opacity-100 scale-100'}`}>
+        <div className={`fixed bottom-10 left-1/2 -translate-x-1/2 max-w-3xl px-10 py-5 flex items-center gap-6 text-sm font-black uppercase tracking-widest z-[200] rounded-[2rem] shadow-2xl border ${status.type === 'success' ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-rose-600 text-white border-rose-400'} animate-in slide-in-from-bottom-10 fade-in transition-all duration-300 ${isFading ? 'opacity-0 translate-y-10 scale-95' : 'opacity-100 scale-100'}`}>
           <div className="flex items-center gap-4">
             {status.type === 'success' ? <CheckCircle size={24} /> : <AlertCircle size={24} />}
-            {status.message}
+            <span className="normal-case tracking-normal">{status.message}</span>
           </div>
+          {status.type === 'error' && (
+            <button
+              type="button"
+              onClick={() => { setStatus(null); setIsFading(false); }}
+              className="p-1 rounded-full hover:bg-white/20"
+              title="Dismiss"
+            >
+              <X size={18} />
+            </button>
+          )}
         </div>
       )}
     </div>

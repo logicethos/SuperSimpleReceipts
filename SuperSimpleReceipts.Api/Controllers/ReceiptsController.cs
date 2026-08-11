@@ -507,6 +507,7 @@ namespace SuperSimpleReceipts.Api.Controllers
                     }
 
                     string? driveError = null;
+                    bool driveAuthError = false;
                     if (pdfBytes != null)
                     {
                         try
@@ -531,6 +532,7 @@ namespace SuperSimpleReceipts.Api.Controllers
                         catch (Exception gEx)
                         {
                             driveError = gEx.Message;
+                            driveAuthError = GoogleDriveService.IsAuthFailure(gEx);
                             Console.WriteLine($"⚠️ API: Google Drive upload failed: {gEx.Message}");
                         }
                     }
@@ -548,7 +550,7 @@ namespace SuperSimpleReceipts.Api.Controllers
 
                     await _db.SaveChangesAsync();
                     Console.WriteLine("✅ API: All persistence tasks successful.");
-                    return Ok(new { status = "success", receipt_id = res, drive_uploaded = driveError == null, drive_error = driveError });
+                    return Ok(new { status = "success", receipt_id = res, drive_uploaded = driveError == null, drive_error = driveError, drive_auth_error = driveAuthError });
                 }
 
                 string errorMessage = res switch
