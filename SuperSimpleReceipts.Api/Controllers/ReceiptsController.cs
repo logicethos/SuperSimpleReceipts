@@ -485,56 +485,70 @@ namespace SuperSimpleReceipts.Api.Controllers
                         });
                     }
 
+                    InboxItem? inboxItem = null;
                     if (!string.IsNullOrEmpty(inboxId)) {
-                        Console.WriteLine($"🗑️ API: Removing {inboxId} from inbox queue...");
-                        var item = await _db.InboxItems.FindAsync(inboxId);
-                        if (item != null)
+                        inboxItem = await _db.InboxItems.FindAsync(inboxId);
+                    }
+
+                    byte[]? pdfBytes = null;
+                    string? pdfMime = "application/pdf";
+                    string? originalName = filename;
+                    string? fileBase64 = (string)request.file_base64;
+
+                    if (inboxItem != null && !string.IsNullOrEmpty(inboxItem.Data))
+                    {
+                        pdfBytes = Convert.FromBase64String(inboxItem.Data);
+                        pdfMime = inboxItem.MimeType ?? pdfMime;
+                        originalName = inboxItem.Filename ?? originalName;
+                    }
+                    else if (!string.IsNullOrEmpty(fileBase64))
+                    {
+                        pdfBytes = Convert.FromBase64String(fileBase64);
+                    }
+
+                    string? driveError = null;
+                    if (pdfBytes != null)
+                    {
+                        try
                         {
-                            // 📤 GOOGLE DRIVE UPLOAD
-                            try 
-                            {
-                                byte[] fileBytes = Convert.FromBase64String(item.Data!);
-                                
-                                // 1. Use the confirmed invoice date for folder organization
-                                DateTime? targetFolderDate = confirmedInvoiceDate;
+                            string sCode = "UNK";
+                            try {
+                                var allSuppliers = await _kf.GetSuppliersAsync();
+                                var matchedS = allSuppliers.FirstOrDefault(s => (int)s.SupplierID == sId);
+                                if (matchedS != null) sCode = (string)matchedS.Code;
+                            } catch {}
 
-                                // 2. Construct formatted filename: [CODE]-yyyy-mm-dd-[inv no].pdf
-                                string sCode = "UNK";
-                                try {
-                                    var allSuppliers = await _kf.GetSuppliersAsync();
-                                    var matchedS = allSuppliers.FirstOrDefault(s => (int)s.SupplierID == sId);
-                                    if (matchedS != null) sCode = (string)matchedS.Code;
-                                } catch {}
+                            string reference = (string)invoice.reference ?? (string)invoice.Reference ?? "NOREF";
+                            string formattedFilename = GoogleDriveService.BuildArchiveFilename(sCode, confirmedInvoiceDate, reference, originalName);
 
-                                string reference = (string)invoice.reference ?? (string)invoice.Reference ?? "NOREF";
-                                string datePart = targetFolderDate?.ToString("yyyy-MM-dd") ?? "NODATE";
-                                string extension = Path.GetExtension(item.Filename) ?? ".pdf";
-                                if (string.IsNullOrEmpty(extension)) extension = ".pdf";
-                                
-                                string formattedFilename = $"{sCode}-{datePart}-{reference}{extension}";
-                                // Remove characters that might be invalid for Google Drive filenames
-                                formattedFilename = Regex.Replace(formattedFilename, @"[\\/:*?""<>|]", "_");
+                            Console.WriteLine($"📤 API: Uploading to Google Drive as {formattedFilename}...");
+                            string driveId = await _gdrive.UploadFileAsync(pdfBytes, formattedFilename, pdfMime!, confirmedInvoiceDate);
+                            Console.WriteLine($"✅ API: Google Drive upload successful.");
 
-                                Console.WriteLine($"📤 API: Uploading to Google Drive as {formattedFilename}...");
-                                string driveId = await _gdrive.UploadFileAsync(fileBytes, formattedFilename, item.MimeType!, targetFolderDate);
-                                Console.WriteLine($"✅ API: Google Drive upload successful.");
-
-                                // Update the processed record with the drive ID
-                                var rec = await _db.ProcessedInvoices.FindAsync(fHash);
-                                if (rec != null) rec.GoogleDriveFileId = driveId;
-                            }
-                            catch (Exception gEx)
-                            {
-                                Console.WriteLine($"⚠️ API: Google Drive upload failed (non-critical): {gEx.Message}");
-                            }
-
-                            _db.InboxItems.Remove(item);
+                            var rec = await _db.ProcessedInvoices.FindAsync(fHash);
+                            if (rec != null) rec.GoogleDriveFileId = driveId;
                         }
+                        catch (Exception gEx)
+                        {
+                            driveError = gEx.Message;
+                            Console.WriteLine($"⚠️ API: Google Drive upload failed: {gEx.Message}");
+                        }
+                    }
+                    else
+                    {
+                        driveError = "PDF bytes were not available for Google Drive upload.";
+                        Console.WriteLine("⚠️ API: Skipping Google Drive upload — no inbox item or file_base64.");
+                    }
+
+                    if (inboxItem != null)
+                    {
+                        Console.WriteLine($"🗑️ API: Removing {inboxItem.Id} from inbox queue...");
+                        _db.InboxItems.Remove(inboxItem);
                     }
 
                     await _db.SaveChangesAsync();
                     Console.WriteLine("✅ API: All persistence tasks successful.");
-                    return Ok(new { status = "success", receipt_id = res });
+                    return Ok(new { status = "success", receipt_id = res, drive_uploaded = driveError == null, drive_error = driveError });
                 }
 
                 string errorMessage = res switch

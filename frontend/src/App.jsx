@@ -102,6 +102,9 @@ function App() {
       if (res.data.client_id) {
         setGdriveConfig(prev => ({ ...prev, client_id: res.data.client_id }));
       }
+      if (res.data.token_invalid) {
+        setStatus({ type: 'error', message: 'Google Drive login expired. Reconnect in Settings.' });
+      }
     } catch (err) {
       console.error("Failed to fetch GDrive status", err);
     }
@@ -759,8 +762,12 @@ function App() {
         file_base64: formData.file_base64,
         inbox_id: formData.inbox_id
       };
-      await axios.post(`${API_BASE}/confirm`, payload);
-      setStatus({ type: 'success', message: 'Receipt posted to KashFlow.' });
+      const confirmRes = await axios.post(`${API_BASE}/confirm`, payload);
+      if (confirmRes.data?.drive_error) {
+        setStatus({ type: 'error', message: `Posted to KashFlow, but Drive upload failed: ${confirmRes.data.drive_error}` });
+      } else {
+        setStatus({ type: 'success', message: 'Receipt posted to KashFlow.' });
+      }
       
       const remainingEmails = emails.filter(e => e.id !== currentInvoice.id);
       setEmails(remainingEmails);
@@ -921,7 +928,7 @@ function App() {
                     <div>
                         <h3 className="text-xl font-black text-slate-900">Google Drive Storage</h3>
                         <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">
-                            {gdriveConnected ? 'Connected: PDFs will be stored in "SS Receipts"' : 'Store your accepted invoices in Google Drive'}
+                            {gdriveConnected ? 'Connected: PDFs will be stored in "SS Receipts"' : 'Not connected — PDFs will not be archived until you reconnect'}
                         </p>
                     </div>
                     </div>
