@@ -66,6 +66,17 @@ namespace SuperSimpleReceipts.Api.Services
             await _db.SaveChangesAsync();
         }
 
+        public static bool IsAuthFailure(Exception ex)
+        {
+            if (ex is TokenResponseException) return true;
+            var msg = ex.Message ?? "";
+            return msg.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("not authorized", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("credentials missing", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("reconnect", StringComparison.OrdinalIgnoreCase);
+        }
+
         public async Task<bool> IsUsableAsync()
         {
             try
