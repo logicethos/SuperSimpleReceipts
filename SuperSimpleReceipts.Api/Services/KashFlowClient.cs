@@ -1,236 +1,237 @@
 using System;
 using System.Collections.Generic;
-using System.Net.Http;
-using System.Text;
-using System.Threading.Tasks;
-using System.Xml.Linq;
+using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using KashFlow;
+using Lib = KashFlow;
 
 namespace SuperSimpleReceipts.Api.Services
 {
-    public class KashFlowClient
+    /// <summary>
+    /// Thin adapter over the shared KashFlow library. Keeps the receipt/supplier
+    /// shapes this app already uses while the library owns the SOAP transport.
+    /// </summary>
+    public sealed class KashFlowClient : IDisposable
     {
-        private readonly string _username;
-        private readonly string _password;
-        private readonly string _wsdlUrl;
-        private readonly HttpClient _httpClient;
+        private readonly Lib.KashFlowClient _client;
 
-        public KashFlowClient(string username, string password, string wsdlUrl = "https://securedwebapp.com/api/service.asmx")
+        public KashFlowClient(string username, string password)
         {
-            _username = username;
-            _password = password;
-            _wsdlUrl = wsdlUrl;
-            _httpClient = new HttpClient();
+            _client = new Lib.KashFlowClient(
+                username ?? throw new ArgumentNullException(nameof(username)),
+                password ?? throw new ArgumentNullException(nameof(password)));
         }
 
-        private async Task<XDocument> SoapRequestAsync(string methodName, string bodyContent)
+        public async Task<List<dynamic>> GetSuppliersAsync(CancellationToken cancellationToken = default)
         {
-            var escapedUsername = System.Security.SecurityElement.Escape(_username);
-            var escapedPassword = System.Security.SecurityElement.Escape(_password);
+            var suppliers = await _client.GetSuppliersAsync(cancellationToken).ConfigureAwait(false);
+            return suppliers
+                .Select(s => (dynamic)new
+                {
+                    s.SupplierID,
+                    s.Name,
+                    s.Code,
+                    // Preferred nominal lives in local SupplierDefaults, not on the SOAP Supplier type.
+                    DefaultNominalCode = 0,
+                })
+                .ToList();
+        }
 
-            Console.WriteLine($"📡 KashFlow: Sending {methodName} request...");
+        public async Task<List<dynamic>> GetNominalCodesAsync(CancellationToken cancellationToken = default)
+        {
+            var nominals = await _client.GetNominalCodesAsync(cancellationToken).ConfigureAwait(false);
+            return nominals
+                .Select(n => (dynamic)new
+                {
+                    ID = n.Id,
+                    Code = n.Code.ToString(CultureInfo.InvariantCulture),
+                    n.Name,
+                })
+                .ToList();
+        }
 
-            var soapEnvelope = $@"<?xml version=""1.0"" encoding=""utf-8""?>
-<soap:Envelope xmlns:xsi=""http://www.w3.org/2001/XMLSchema-instance"" xmlns:xsd=""http://www.w3.org/2001/XMLSchema"" xmlns:soap=""http://schemas.xmlsoap.org/soap/envelope/"">
-  <soap:Body>
-    <{methodName} xmlns=""KashFlow"">
-      <UserName>{escapedUsername}</UserName>
-      <Password>{escapedPassword}</Password>
-      {bodyContent}
-    </{methodName}>
-  </soap:Body>
-</soap:Envelope>";
+        public async Task<List<dynamic>> GetVATRatesAsync(CancellationToken cancellationToken = default)
+        {
+            var rates = await _client.GetVATRatesAsync(cancellationToken).ConfigureAwait(false);
+            return rates
+                .Select(v => (dynamic)new
+                {
+                    v.ID,
+                    v.Name,
+                    Rate = v.Value,
+                })
+                .ToList();
+        }
 
-            var content = new StringContent(soapEnvelope, Encoding.UTF8, "text/xml");
-            content.Headers.Remove("SOAPAction"); 
-            content.Headers.Add("SOAPAction", $"\"KashFlow/{methodName}\"");
+        public async Task<List<dynamic>> GetCurrenciesAsync(CancellationToken cancellationToken = default)
+        {
+            var currencies = await _client.GetCurrenciesAsync(cancellationToken).ConfigureAwait(false);
+            return currencies
+                .Select(c => (dynamic)new
+                {
+                    ID = c.CurrencyId,
+                    Code = c.CurrencyCode,
+                    Name = c.CurrencyCode,
+                })
+                .ToList();
+        }
 
-            var response = await _httpClient.PostAsync(_wsdlUrl, content);
-            var responseString = await response.Content.ReadAsStringAsync();
-            
-            Console.WriteLine($"DEBUG: KashFlow Response Body: {responseString}");
-
-            if (!response.IsSuccessStatusCode)
+        public async Task<int> InsertSupplierAsync(
+            string name,
+            string code = "",
+            string vat = "",
+            string email = "",
+            string address = "",
+            string website = "",
+            string telephone = "",
+            string postcode = "",
+            int currencyId = 0,
+            int nominalId = 0,
+            CancellationToken cancellationToken = default)
+        {
+            var supplier = new Supplier
             {
-                Console.WriteLine($"❌ KashFlow: {methodName} failed with {response.StatusCode}");
-                throw new Exception($"SOAP Error: {response.StatusCode}\n{responseString}");
-            }
+                SupplierID = 0,
+                Code = code ?? "",
+                Name = name ?? "",
+                Contact = "",
+                Mobile = "",
+                Fax = "",
+                Address1 = address ?? "",
+                Address2 = "",
+                Address3 = "",
+                Address4 = "",
+                PostCode = postcode ?? "",
+                Telephone = telephone ?? "",
+                Website = website ?? "",
+                Email = email ?? "",
+                EC = 0,
+                VATNumber = vat ?? "",
+                Notes = "",
+                CurrencyID = currencyId,
+                PaymentTerms = 30,
+            };
 
-            Console.WriteLine($"✅ KashFlow: {methodName} success.");
-            return XDocument.Parse(responseString);
-        }
-
-        public async Task<List<dynamic>> GetSuppliersAsync()
-        {
-            var doc = await SoapRequestAsync("GetSuppliers", "");
-            XNamespace ns = "KashFlow";
-            
-            return doc.Descendants(ns + "Supplier")
-                .Select(s => new {
-                    SupplierID = int.Parse(s.Element(ns + "SupplierID")?.Value ?? "0"),
-                    Name = s.Element(ns + "Name")?.Value,
-                    Code = s.Element(ns + "Code")?.Value,
-                    DefaultNominalCode = int.Parse(s.Element(ns + "DefaultNominalCode")?.Value ?? "0")
-                })
-                .Cast<dynamic>()
-                .ToList();
-        }
-
-        public async Task<List<dynamic>> GetNominalCodesAsync()
-        {
-            var doc = await SoapRequestAsync("GetNominalCodes", "");
-            XNamespace ns = "KashFlow";
-            
-            return doc.Descendants(ns + "NominalCode")
-                .Select(n => new {
-                    ID = int.Parse(n.Element(ns + "ID")?.Value ?? n.Element(ns + "id")?.Value ?? "0"),
-                    Code = n.Element(ns + "Code")?.Value,
-                    Name = n.Element(ns + "Name")?.Value
-                })
-                .Cast<dynamic>()
-                .ToList();
-        }
-
-        public async Task<List<dynamic>> GetVATRatesAsync()
-        {
-            var doc = await SoapRequestAsync("GetVATRates", "");
-            XNamespace ns = "KashFlow";
-            
-            return doc.Descendants(ns + "BasicDataset")
-                .Select(v => new {
-                    ID = int.Parse(v.Element(ns + "ID")?.Value ?? "0"),
-                    Name = v.Element(ns + "Name")?.Value,
-                    Rate = decimal.Parse(v.Element(ns + "Value")?.Value ?? "0")
-                })
-                .Cast<dynamic>()
-                .ToList();
-        }
-
-        public async Task<List<dynamic>> GetCurrenciesAsync()
-        {
-            var doc = await SoapRequestAsync("GetCurrencies", "");
-            XNamespace ns = "KashFlow";
-            
-            var items = doc.Descendants(ns + "Currencies").ToList();
-            Console.WriteLine($"🔍 KashFlow: Found {items.Count} currencies.");
-
-            return items
-                .Select(c => new {
-                    ID = int.Parse(c.Element(ns + "CurrencyId")?.Value ?? c.Element(ns + "CurrencyID")?.Value ?? "0"),
-                    Code = c.Element(ns + "CurrencyCode")?.Value,
-                    Name = c.Element(ns + "CurrencyCode")?.Value // KashFlow doesn't return a separate Name field in this call
-                })
-                .Cast<dynamic>()
-                .ToList();
-        }
-
-        public async Task<int> InsertSupplierAsync(string name, string code = "", string vat = "", string email = "", string address = "", string website = "", string telephone = "", string postcode = "", int currencyId = 0, int nominalId = 0)
-        {
-            // KashFlow InsertSupplier expects <supl> with Name/Code (not SupplierName/SupplierCode).
-            // DefaultNominalCode is not part of this SOAP type; local learning stores the preferred nominal.
-            string E(string? v) => System.Security.SecurityElement.Escape(v ?? "") ?? "";
-            var body = $@"
-                <supl>
-                    <SupplierID>0</SupplierID>
-                    <Code>{E(code)}</Code>
-                    <Name>{E(name)}</Name>
-                    <Contact></Contact>
-                    <Mobile></Mobile>
-                    <Fax></Fax>
-                    <Address1>{E(address)}</Address1>
-                    <Address2></Address2>
-                    <Address3></Address3>
-                    <Address4></Address4>
-                    <PostCode>{E(postcode)}</PostCode>
-                    <Telephone>{E(telephone)}</Telephone>
-                    <Website>{E(website)}</Website>
-                    <Email>{E(email)}</Email>
-                    <EC>0</EC>
-                    <VATNumber>{E(vat)}</VATNumber>
-                    <Notes></Notes>
-                    <CurrencyID>{currencyId}</CurrencyID>
-                    <PaymentTerms>30</PaymentTerms>
-                </supl>";
-            
-            var doc = await SoapRequestAsync("InsertSupplier", body);
-            XNamespace ns = "KashFlow";
-            var status = doc.Descendants(ns + "Status").FirstOrDefault()?.Value;
-            var detail = doc.Descendants(ns + "StatusDetail").FirstOrDefault()?.Value;
-            var result = doc.Descendants(ns + "InsertSupplierResult").FirstOrDefault()?.Value;
-
-            if (!string.Equals(status, "OK", StringComparison.OrdinalIgnoreCase) ||
-                !int.TryParse(result, out var id) || id <= 0)
-            {
-                throw new Exception(string.IsNullOrWhiteSpace(detail)
-                    ? $"KashFlow InsertSupplier failed (Status={status ?? "unknown"}, Result={result ?? "null"})."
-                    : detail);
-            }
+            var id = await _client.InsertSupplierAsync(supplier, cancellationToken).ConfigureAwait(false);
+            if (id <= 0)
+                throw new Exception($"KashFlow InsertSupplier failed (Result={id}).");
 
             _ = nominalId; // reserved for callers that also persist local SupplierDefaults
             return id;
         }
 
-        public async Task<int> InsertReceiptAsync(dynamic receipt)
+        public async Task<int> InsertReceiptAsync(dynamic receipt, CancellationToken cancellationToken = default)
         {
             if (receipt == null) return -1;
-            
-            XNamespace ns = "KashFlow";
-            XNamespace xsi = "http://www.w3.org/2001/XMLSchema-instance";
-            var linesXml = new StringBuilder();
-            
+
+            var lines = new KashFlowAnyList<ReceiptLine2>();
             decimal netTotal = 0;
             decimal vatTotal = 0;
 
-            // Handle JObject access explicitly
-            var lines = receipt["lines"] ?? receipt["Lines"];
-            if (lines != null)
+            var rawLines = receipt["lines"] ?? receipt["Lines"];
+            if (rawLines != null)
             {
-                foreach(var line in lines) {
-                    decimal lineNet = (decimal)(line["unit_net"] ?? line["UnitNet"] ?? 0);
-                    decimal lineVat = (decimal)(line["vat_total"] ?? line["VatAmount"] ?? 0);
-                    
+                foreach (var line in rawLines)
+                {
+                    decimal lineNet = ToDecimal(line["unit_net"] ?? line["UnitNet"]);
+                    decimal lineVat = ToDecimal(line["vat_total"] ?? line["VatAmount"]);
                     netTotal += lineNet;
                     vatTotal += lineVat;
 
-                    linesXml.Append($@"
-                        <anyType xsi:type=""ReceiptLine2"">
-                            <Quantity>1</Quantity>
-                            <Description>{System.Security.SecurityElement.Escape((string)(line["description"] ?? line["Description"] ?? ""))}</Description>
-                            <Rate>{lineNet}</Rate>
-                            <ChargeType>{(int)(line["nominal_code_id"] ?? line["ChargeType"] ?? 5000)}</ChargeType>
-                            <VatRate>{(decimal)(line["vat_rate_percentage"] ?? 0)}</VatRate>
-                            <VatAmount>{(decimal)(line["vat_total"] ?? line["VatAmount"] ?? 0)}</VatAmount>
-                        </anyType>");
+                    lines.Add(new ReceiptLine2
+                    {
+                        Quantity = 1,
+                        Description = ToString(line["description"] ?? line["Description"]),
+                        Rate = lineNet,
+                        ChargeType = ToInt(line["nominal_code_id"] ?? line["ChargeType"], 5000),
+                        VatRate = ToDecimal(line["vat_rate_percentage"]),
+                        VatAmount = lineVat,
+                    });
                 }
             }
 
-            if (netTotal == 0) netTotal = (decimal)(receipt["net_total"] ?? receipt["NetAmount"] ?? 0);
-            if (vatTotal == 0) vatTotal = (decimal)(receipt["vat_total"] ?? receipt["VATAmount"] ?? 0);
+            if (netTotal == 0) netTotal = ToDecimal(receipt["net_total"] ?? receipt["NetAmount"]);
+            if (vatTotal == 0) vatTotal = ToDecimal(receipt["vat_total"] ?? receipt["VATAmount"]);
 
-            // Format date strictly to YYYY-MM-DD
-            string rawDate = (string)(receipt["date"] ?? receipt["Date"]);
-            string formattedDate = DateTime.TryParse(rawDate, out var dt) ? dt.ToString("yyyy-MM-dd") : rawDate;
+            DateTime? receiptDate = null;
+            string rawDate = ToString(receipt["date"] ?? receipt["Date"]);
+            if (DateTime.TryParse(rawDate, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var dt))
+                receiptDate = dt.Date;
 
-            var body = $@"
-                <Receipt>
-                    <ReceiptDBId>0</ReceiptDBId>
-                    <ReceiptNumber>0</ReceiptNumber>
-                    <ReceiptDate>{formattedDate}</ReceiptDate>
-                    <SupplierId>{(int)(receipt["supplier_id"] ?? receipt["SupplierId"] ?? receipt["SupplierID"] ?? 0)}</SupplierId>
-                    <SupplierReference>{System.Security.SecurityElement.Escape((string)(receipt["reference"] ?? receipt["Reference"] ?? ""))}</SupplierReference>
-                    <CurrencyCode>{(string)(receipt["currency_code"] ?? receipt["CurrencyCode"] ?? "GBP")}</CurrencyCode>
-                    <NetAmount>{netTotal}</NetAmount>
-                    <VATAmount>{vatTotal}</VATAmount>
-                    <Lines xmlns:xsi=""{xsi.NamespaceName}"">
-                        {linesXml}
-                    </Lines>
-                </Receipt>";
+            var payload = new Receipt2
+            {
+                ReceiptDBId = 0,
+                ReceiptNumber = 0,
+                ReceiptDate = receiptDate,
+                SupplierId = ToInt(receipt["supplier_id"] ?? receipt["SupplierId"] ?? receipt["SupplierID"]),
+                SupplierReference = ToString(receipt["reference"] ?? receipt["Reference"]),
+                CurrencyCode = ToString(receipt["currency_code"] ?? receipt["CurrencyCode"], "GBP"),
+                NetAmount = netTotal,
+                VATAmount = vatTotal,
+                Lines = lines,
+            };
 
-            Console.WriteLine($"📡 KashFlow: Sending InsertReceipt2 (Net: {netTotal}, VAT: {vatTotal}, Currency: {receipt["currency_code"] ?? "GBP"})");
+            Console.WriteLine($"📡 KashFlow: Sending InsertReceipt2 (Net: {netTotal}, VAT: {vatTotal}, Currency: {payload.CurrencyCode})");
 
-            var doc = await SoapRequestAsync("InsertReceipt2", body);
-            var result = doc.Descendants(ns + "InsertReceipt2Result").FirstOrDefault()?.Value;
-            return int.TryParse(result, out var id) ? id : -1;
+            try
+            {
+                return await _client.InsertReceipt2Async(payload, cancellationToken).ConfigureAwait(false);
+            }
+            catch (KashFlowException ex)
+            {
+                // Preserve the previous int-error convention used by Confirm().
+                if (TryParseErrorCode(ex.StatusDetail ?? ex.Message, out var code))
+                    return code;
+                Console.WriteLine($"❌ KashFlow InsertReceipt2: {ex.Message}");
+                return -1;
+            }
+        }
+
+        public void Dispose() => _client.Dispose();
+
+        private static string ToString(object? value, string fallback = "")
+            => value?.ToString() ?? fallback;
+
+        private static int ToInt(object? value, int fallback = 0)
+        {
+            if (value == null) return fallback;
+            if (value is int i) return i;
+            if (value is long l) return (int)l;
+            if (value is decimal d) return (int)d;
+            return int.TryParse(value.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed)
+                ? parsed
+                : fallback;
+        }
+
+        private static decimal ToDecimal(object? value)
+        {
+            if (value == null) return 0m;
+            if (value is decimal d) return d;
+            if (value is double db) return (decimal)db;
+            if (value is float f) return (decimal)f;
+            if (value is int i) return i;
+            if (value is long l) return l;
+            return decimal.TryParse(value.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed)
+                ? parsed
+                : 0m;
+        }
+
+        private static bool TryParseErrorCode(string text, out int code)
+        {
+            code = -1;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            // Messages sometimes embed codes like "-101" or "error -101".
+            foreach (var token in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (int.TryParse(token.Trim().Trim(',', '.', ';'), out var n) && n < 0)
+                {
+                    code = n;
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }
