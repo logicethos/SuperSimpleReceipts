@@ -37,3 +37,9 @@ Local SQLite is read-only for the export script.
 Use a **cloud agent** (Apps are not created from local agents):
 
 > Deploy this repo as a Cursor App. Use the Dockerfile. Provision Postgres. Do not enable the printer. On first boot import `data/seed-from-local.json`. Keep the app private. Ask for KashFlow and Google secrets via the Apps secrets UI.
+
+## Security (publish)
+
+- `/api/*` requires Cursor Apps identity on the published host.
+- AI model APIs never return raw API keys (`apiKeySet` only).
+- Outbound AI hosts are allowlisted (Google / xAI / OpenAI / Anthropic).
