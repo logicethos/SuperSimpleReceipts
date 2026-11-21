@@ -1,0 +1,68 @@
+#!/bin/bash
+# CUPS backend: Super Simple Receipts virtual printer.
+# Device URI: ssreceipts:/
+# Converts a print job to PDF and drops it in /var/spool/ssreceipts
+# for the app to ingest (works even if the app is not running).
+
+set -euo pipefail
+
+SPOOL="${SSRECEIPTS_SPOOL:-/var/spool/ssreceipts}"
+GS="${GS:-/usr/bin/gs}"
+
+# Discovery (no arguments)
+if [ $# -eq 0 ]; then
+  echo "direct ssreceipts:/ \"SS Receipts\" \"Print receipts into Super Simple Receipts\""
+  exit 0
+fi
+
+JOB_ID="${1:-}"
+USER_NAME="${2:-user}"
+TITLE="${3:-receipt}"
+COPIES="${4:-1}"
+# OPTIONS="${5:-}"
+INFILE="${6:-}"
+
+log() { echo "INFO: $*" >&2; }
+err() { echo "ERROR: $*" >&2; }
+
+mkdir -p "$SPOOL" "$SPOOL/processed" "$SPOOL/failed"
+
+safe_title=$(printf '%s' "$TITLE" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-80)
+[ -n "$safe_title" ] || safe_title="receipt"
+stamp=$(date -u +%Y%m%d-%H%M%S)
+out="$SPOOL/${safe_title}-${stamp}-${JOB_ID}.pdf"
+raw=$(mktemp /tmp/ssreceipts-raw.XXXXXX)
+trap 'rm -f "$raw"' EXIT
+
+if [ -n "${INFILE}" ] && [ -f "${INFILE}" ]; then
+  cat "$INFILE" > "$raw"
+else
+  cat > "$raw"
+fi
+
+if [ ! -s "$raw" ]; then
+  err "Empty print job"
+  exit 1
+fi
+
+is_pdf() {
+  [ "$(dd if="$1" bs=4 count=1 status=none 2>/dev/null)" = "%PDF" ]
+}
+
+if is_pdf "$raw"; then
+  cp "$raw" "$out"
+else
+  if [ ! -x "$GS" ]; then
+    err "Ghostscript not found; cannot convert print job to PDF"
+    exit 1
+  fi
+  log "Converting print job to PDF with Ghostscript"
+  if ! "$GS" -q -dSAFER -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile="$out" "$raw"; then
+    err "Ghostscript conversion failed"
+    exit 1
+  fi
+fi
+
+chmod 664 "$out" 2>/dev/null || true
+log "Queued $out for Super Simple Receipts (job $JOB_ID user $USER_NAME copies $COPIES)"
+exit 0

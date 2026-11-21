@@ -89,12 +89,16 @@ function App() {
     fetchAiModels();
     fetchGDriveStatus();
 
+    const inboxPoll = setInterval(() => { fetchInbox(); }, 4000);
+
     // Handle Google Drive connection callback
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('google_drive') === 'connected') {
       setStatus({ type: 'success', message: 'Google Drive connected successfully!' });
       window.history.replaceState({}, document.title, window.location.pathname);
     }
+
+    return () => clearInterval(inboxPoll);
   }, []);
 
   const fetchGDriveStatus = async () => {
