@@ -50,6 +50,8 @@ namespace SuperSimpleReceipts.Api.Services
 
         public async Task<bool> HasRefreshTokenAsync()
         {
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOOGLE_REFRESH_TOKEN")))
+                return true;
             var refreshToken = (await _db.AppConfigs.FindAsync("GoogleDrive_RefreshToken"))?.Value;
             if (!string.IsNullOrEmpty(refreshToken)) return true;
             var stored = (await _db.AppConfigs.FindAsync("GoogleDrive_Token:user"))?.Value;
@@ -117,7 +119,9 @@ namespace SuperSimpleReceipts.Api.Services
 
             if (token == null || string.IsNullOrEmpty(token.RefreshToken))
             {
-                var legacy = (await _db.AppConfigs.FindAsync("GoogleDrive_RefreshToken"))?.Value;
+                var legacy = FirstNonEmpty(
+                    Environment.GetEnvironmentVariable("GOOGLE_REFRESH_TOKEN"),
+                    (await _db.AppConfigs.FindAsync("GoogleDrive_RefreshToken"))?.Value);
                 if (string.IsNullOrEmpty(legacy))
                 {
                     throw new Exception("Google Drive not authorized. Please connect in Settings.");
@@ -180,6 +184,9 @@ namespace SuperSimpleReceipts.Api.Services
             var createdFolder = await createRequest.ExecuteAsync();
             return createdFolder.Id;
         }
+
+        private static string? FirstNonEmpty(params string?[] values)
+            => values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
 
         public async Task<string> UploadFileAsync(byte[] fileBytes, string filename, string mimeType, DateTime? invoiceDate = null)
         {
