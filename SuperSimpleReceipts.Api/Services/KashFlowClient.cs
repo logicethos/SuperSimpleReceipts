@@ -15,18 +15,34 @@ namespace SuperSimpleReceipts.Api.Services
     /// </summary>
     public sealed class KashFlowClient : IDisposable
     {
-        private readonly Lib.KashFlowClient _client;
+        private readonly string _username;
+        private readonly string _password;
+        private Lib.KashFlowClient? _client;
 
         public KashFlowClient(string username, string password)
         {
-            _client = new Lib.KashFlowClient(
-                username ?? throw new ArgumentNullException(nameof(username)),
-                password ?? throw new ArgumentNullException(nameof(password)));
+            // Allow empty credentials at DI time (Apps secrets may be unset in preview).
+            // Calls fail with a clear error until KASHFLOW_* secrets are configured.
+            _username = username ?? "";
+            _password = password ?? "";
+        }
+
+        private Lib.KashFlowClient Client
+        {
+            get
+            {
+                if (_client != null) return _client;
+                if (string.IsNullOrWhiteSpace(_username) || string.IsNullOrWhiteSpace(_password))
+                    throw new InvalidOperationException(
+                        "KashFlow credentials are not configured. Set KASHFLOW_USERNAME and KASHFLOW_PASSWORD.");
+                _client = new Lib.KashFlowClient(_username, _password);
+                return _client;
+            }
         }
 
         public async Task<List<dynamic>> GetSuppliersAsync(CancellationToken cancellationToken = default)
         {
-            var suppliers = await _client.GetSuppliersAsync(cancellationToken).ConfigureAwait(false);
+            var suppliers = await Client.GetSuppliersAsync(cancellationToken).ConfigureAwait(false);
             return suppliers
                 .Select(s => (dynamic)new
                 {
@@ -41,7 +57,7 @@ namespace SuperSimpleReceipts.Api.Services
 
         public async Task<List<dynamic>> GetNominalCodesAsync(CancellationToken cancellationToken = default)
         {
-            var nominals = await _client.GetNominalCodesAsync(cancellationToken).ConfigureAwait(false);
+            var nominals = await Client.GetNominalCodesAsync(cancellationToken).ConfigureAwait(false);
             return nominals
                 .Select(n => (dynamic)new
                 {
@@ -54,7 +70,7 @@ namespace SuperSimpleReceipts.Api.Services
 
         public async Task<List<dynamic>> GetVATRatesAsync(CancellationToken cancellationToken = default)
         {
-            var rates = await _client.GetVATRatesAsync(cancellationToken).ConfigureAwait(false);
+            var rates = await Client.GetVATRatesAsync(cancellationToken).ConfigureAwait(false);
             return rates
                 .Select(v => (dynamic)new
                 {
@@ -67,7 +83,7 @@ namespace SuperSimpleReceipts.Api.Services
 
         public async Task<List<dynamic>> GetCurrenciesAsync(CancellationToken cancellationToken = default)
         {
-            var currencies = await _client.GetCurrenciesAsync(cancellationToken).ConfigureAwait(false);
+            var currencies = await Client.GetCurrenciesAsync(cancellationToken).ConfigureAwait(false);
             return currencies
                 .Select(c => (dynamic)new
                 {
@@ -114,7 +130,7 @@ namespace SuperSimpleReceipts.Api.Services
                 PaymentTerms = 30,
             };
 
-            var id = await _client.InsertSupplierAsync(supplier, cancellationToken).ConfigureAwait(false);
+            var id = await Client.InsertSupplierAsync(supplier, cancellationToken).ConfigureAwait(false);
             if (id <= 0)
                 throw new Exception($"KashFlow InsertSupplier failed (Result={id}).");
 
@@ -177,7 +193,7 @@ namespace SuperSimpleReceipts.Api.Services
 
             try
             {
-                return await _client.InsertReceipt2Async(payload, cancellationToken).ConfigureAwait(false);
+                return await Client.InsertReceipt2Async(payload, cancellationToken).ConfigureAwait(false);
             }
             catch (KashFlowException ex)
             {
@@ -189,7 +205,7 @@ namespace SuperSimpleReceipts.Api.Services
             }
         }
 
-        public void Dispose() => _client.Dispose();
+        public void Dispose() => _client?.Dispose();
 
         private static string ToString(object? value, string fallback = "")
             => value?.ToString() ?? fallback;

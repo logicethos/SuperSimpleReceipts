@@ -106,9 +106,7 @@ function App() {
       const res = await axios.get('/api/google-drive/status');
       setGdriveConnected(res.data.is_connected);
       setGdriveNeedsConfig(res.data.needs_config);
-      if (res.data.client_id) {
-        setGdriveConfig(prev => ({ ...prev, client_id: res.data.client_id }));
-      }
+      // Never load secrets from the API; leave fields blank for new input only.
       if (res.data.token_invalid) {
         setStatus({ type: 'error', message: 'Google Drive login expired. Opening Google sign-in…' });
         setGdriveConnected(false);
@@ -1027,7 +1025,7 @@ function App() {
                   </div>
                   <button 
                     onClick={() => {
-                      setEditingModel({ providerName: '', modelName: '', hostUrl: '', apiKey: '', isDefault: aiModels.length === 0 });
+                      setEditingModel({ providerName: '', modelName: '', hostUrl: 'https://generativelanguage.googleapis.com', apiKey: '', isDefault: aiModels.length === 0, useReasoning: false });
                       setShowAddModel(true);
                     }}
                     className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100"
@@ -1053,7 +1051,7 @@ function App() {
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
-                        <button onClick={() => { setEditingModel(model); setShowAddModel(true); }} className="p-2 text-slate-400 hover:text-indigo-600 transition-colors"><SettingsIcon size={16} /></button>
+                        <button onClick={() => { setEditingModel({ ...model, apiKey: '' }); setShowAddModel(true); }} className="p-2 text-slate-400 hover:text-indigo-600 transition-colors"><SettingsIcon size={16} /></button>
                         {!model.isDefault && <button onClick={() => deleteAiModel(model.id)} className="p-2 text-slate-400 hover:text-rose-600 transition-colors"><Trash2 size={16} /></button>}
                       </div>
                     </div>
@@ -1946,10 +1944,10 @@ function App() {
                     <label className="text-[10px] font-black uppercase tracking-widest text-indigo-600 block">API Key</label>
                     <input 
                       type="password"
-                      value={editingModel.apiKey}
+                      value={editingModel.apiKey || ''}
                       onChange={(e) => setEditingModel({...editingModel, apiKey: e.target.value})}
                       className="w-full border-2 border-slate-100 rounded-3xl px-6 py-4 text-lg font-bold focus:border-indigo-600 focus:ring-0 outline-none bg-slate-50"
-                      placeholder="••••••••••••••••"
+                      placeholder={editingModel.apiKeySet ? 'Key set (leave blank to keep / use Apps secret)' : 'Optional if GEMINI_API_KEY / XAI_API_KEY is set'}
                     />
                  </div>
                  

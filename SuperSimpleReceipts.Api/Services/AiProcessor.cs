@@ -97,18 +97,10 @@ namespace SuperSimpleReceipts.Api.Services
 
         private async Task<dynamic> CallGoogleAsync(byte[] fileBytes, string mimeType, string promptInstructions, AiModelConfig config, DateTime startTime)
         {
-            // Smart URL construction: check if HostUrl already contains the model name or version
-            var url = config.HostUrl.TrimEnd('/');
-            if (!url.Contains("/models/") && !url.Contains(config.ModelName))
-            {
-                url = $"{url}/v1beta/models/{config.ModelName}:generateContent";
-            }
-            else if (!url.EndsWith(":generateContent"))
-            {
-                url = $"{url}:generateContent";
-            }
-            
-            url = $"{url}?key={config.ApiKey}";
+            var baseHost = AiHostAllowlist.ResolveSafeHost(config.HostUrl, config.ProviderName)
+                ?? throw new Exception($"AI host not allowlisted for provider {config.ProviderName}");
+            // Build path only on the allowlisted origin — never trust full client URLs.
+            var url = $"{baseHost.TrimEnd('/')}/v1beta/models/{config.ModelName}:generateContent?key={config.ApiKey}";
 
             var requestBody = new
             {
@@ -145,11 +137,9 @@ namespace SuperSimpleReceipts.Api.Services
                 throw new Exception($"{config.ProviderName} ({config.ModelName}) does not support PDF files. Only Google Gemini models support direct PDF extraction. Please use a Gemini model or upload an image (JPG/PNG).");
             }
 
-            var url = config.HostUrl.TrimEnd('/');
-            if (!url.EndsWith("/chat/completions"))
-            {
-                url = $"{url}/chat/completions";
-            }
+            var baseHost = AiHostAllowlist.ResolveSafeHost(config.HostUrl, config.ProviderName)
+                ?? throw new Exception($"AI host not allowlisted for provider {config.ProviderName}");
+            var url = $"{baseHost.TrimEnd('/')}/chat/completions";
 
             _httpClient.DefaultRequestHeaders.Clear();
             _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", config.ApiKey);
