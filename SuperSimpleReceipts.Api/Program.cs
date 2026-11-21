@@ -30,6 +30,8 @@ builder.Services.AddScoped<KashFlowClient>(sp =>
     ));
 builder.Services.AddScoped<AiProcessor>();
 builder.Services.AddScoped<GoogleDriveService>();
+builder.Services.AddScoped<ReceiptIngestService>();
+builder.Services.AddHostedService<PrintSpoolWatcher>();
 
 // CORS
 builder.Services.AddCors(options =>

@@ -18,15 +18,15 @@ namespace SuperSimpleReceipts.Api.Controllers
     {
         private readonly AppDbContext _db;
         private readonly KashFlowClient _kf;
-        private readonly AiProcessor _ai;
         private readonly GoogleDriveService _gdrive;
+        private readonly ReceiptIngestService _ingest;
 
-        public ReceiptsController(AppDbContext db, KashFlowClient kf, AiProcessor ai, GoogleDriveService gdrive)
+        public ReceiptsController(AppDbContext db, KashFlowClient kf, GoogleDriveService gdrive, ReceiptIngestService ingest)
         {
             _db = db;
             _kf = kf;
-            _ai = ai;
             _gdrive = gdrive;
+            _ingest = ingest;
         }
 
         [HttpGet("metadata")]
@@ -73,63 +73,32 @@ namespace SuperSimpleReceipts.Api.Controllers
 
                 if (string.IsNullOrEmpty(base64Data)) return BadRequest("No file data provided.");
                 byte[] fileBytes = Convert.FromBase64String(base64Data);
-                string fHash = GetFileHash(fileBytes);
 
-                // 1. Check history (PROCESSED)
-                var historyMatch = await _db.ProcessedInvoices.FindAsync(fHash);
-                if (historyMatch != null)
+                var result = await _ingest.IngestAsync(
+                    fileBytes,
+                    filename,
+                    mimeType,
+                    (string)request.id,
+                    (int?)request.model_id,
+                    (bool?)request.force_reprocess == true
+                );
+
+                if (result.Error != null) return Ok(new { error = result.Error });
+                if (result.Duplicate)
                 {
-                    Console.WriteLine("♻️ API: File already processed. Returning historical record.");
-                    return Ok(new { 
-                        is_duplicate = true, 
-                        location = "History", 
-                        receipt_id = historyMatch.KashflowReceiptId,
-                        data = JsonConvert.DeserializeObject<dynamic>(historyMatch.ExtractedData!),
-                        model_used = historyMatch.ExtractedModel
+                    return Ok(new {
+                        is_duplicate = true,
+                        location = result.Location,
+                        receipt_id = result.ReceiptId,
+                        data = result.Data,
+                        model_used = result.ModelUsed
                     });
                 }
 
-                // 2. Check inbox
-                var existingItem = await _db.InboxItems.FirstOrDefaultAsync(i => i.FileHash == fHash);
-                if (existingItem == null)
-                {
-                    Console.WriteLine($"🔍 API: New file detected ({filename}). Adding to Inbox...");
-                    existingItem = new InboxItem {
-                        Id = (string)request.id ?? Guid.NewGuid().ToString(),
-                        Filename = filename,
-                        Data = base64Data,
-                        MimeType = mimeType,
-                        FileHash = fHash,
-                        DateAdded = DateTime.UtcNow
-                    };
-                    _db.InboxItems.Add(existingItem);
-                    await _db.SaveChangesAsync();
-                }
-
-                // 4. Extraction
-                bool force = (bool?)request.force_reprocess == true;
-                if (string.IsNullOrEmpty(existingItem.ExtractedData) || force)
-                {
-                    int? modelId = (int?)request.model_id;
-                    string mode = force ? "RE-PROCESS" : "Fresh";
-                    Console.WriteLine($"🤖 API: Starting {mode} AI Extraction (Model ID: {modelId ?? 0})...");
-                    var promptInstructions = await GetPromptInstructions();
-                    var result = await _ai.ExtractDataAsync(fileBytes, filename, mimeType, promptInstructions, modelId);
-                    
-                    string modelUsed = (string)result?._stats?.model ?? "Unknown";
-                    existingItem.ExtractedModel = modelUsed;
-
-                    // We store the RAW extraction in the DB now. 
-                    // Learning/Fuzzy matching will happen on the fly when the item is displayed.
-                    existingItem.ExtractedData = JsonConvert.SerializeObject(NormalizeExtraction(result, fHash, filename, existingItem.Id));
-                    await _db.SaveChangesAsync();
-                    Console.WriteLine($"✅ API: Raw extraction complete (Model: {modelUsed}).");
-                }
-
-                return Ok(new { 
-                    id = existingItem.Id,
-                    data = JsonConvert.DeserializeObject<dynamic>(existingItem.ExtractedData),
-                    model_used = existingItem.ExtractedModel
+                return Ok(new {
+                    id = result.Id,
+                    data = result.Data,
+                    model_used = result.ModelUsed
                 });
             } catch (Exception e) {
                 Console.WriteLine($"❌ API: Analysis failed: {e.Message}");
@@ -249,66 +218,6 @@ namespace SuperSimpleReceipts.Api.Controllers
             } catch (Exception e) {
                 return StatusCode(500, new { error = e.Message });
             }
-        }
-
-        private dynamic NormalizeExtraction(dynamic rawData, string fileHash = null, string filename = null, string inboxId = null)
-        {
-            var jobj = rawData as JObject;
-            if (jobj == null) return rawData;
-
-            if (fileHash != null) jobj["file_hash"] = fileHash;
-            if (filename != null) jobj["filename"] = filename;
-            if (inboxId != null) jobj["id"] = inboxId;
-
-            // Ensure line_items exists and is populated
-            var lines = jobj["line_items"] as JArray;
-            if (lines == null || lines.Count == 0)
-            {
-                var net = jobj["net_total"] ?? jobj["total"] ?? 0;
-                var desc = jobj["description"] ?? "Total Amount";
-                var nominal = jobj["nominal_code_id"] ?? 5000;
-                
-                jobj["line_items"] = new JArray(new JObject {
-                    ["description"] = desc,
-                    ["unit_net"] = net,
-                    ["vat_rate_id"] = 1,
-                    ["nominal_code_id"] = nominal
-                });
-            }
-            else
-            {
-                // Ensure all lines have unit_net. If missing, try to lift from top level for the first line
-                var firstLine = lines[0] as JObject;
-                if (firstLine != null && (firstLine["unit_net"] == null || (decimal)firstLine["unit_net"] == 0))
-                {
-                    firstLine["unit_net"] = jobj["net_total"] ?? jobj["total"] ?? 0;
-                }
-            }
-
-            // Ensure top level net_total is set for legacy frontend parts
-            if (jobj["net_total"] == null || (decimal)jobj["net_total"] == 0)
-            {
-                if (jobj["line_items"] != null && ((JArray)jobj["line_items"]).Count > 0) {
-                    jobj["net_total"] = jobj["line_items"][0]["unit_net"];
-                }
-            }
-
-            return jobj;
-        }
-
-        private string GetFileHash(byte[] bytes)
-        {
-            using var sha = System.Security.Cryptography.SHA256.Create();
-            return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLower();
-        }
-
-        private async Task<string> GetPromptInstructions()
-        {
-            var prompts = await _db.PromptConfigs.ToListAsync();
-            var sb = new System.Text.StringBuilder("Analyze this invoice and extract details into JSON:\n");
-            foreach (var p in prompts) sb.AppendLine($"- {p.FieldKey}: {p.Prompt}");
-            sb.AppendLine("\nReturn ONLY valid JSON with 'line_items' array.");
-            return sb.ToString();
         }
 
         private async Task<dynamic> FuzzyMatchSupplier(string extractedName)
