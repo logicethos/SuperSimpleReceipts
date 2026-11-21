@@ -24,26 +24,58 @@ namespace SuperSimpleReceipts.Api.Services
 
         private async Task<AiModelConfig> GetModelAsync(int? modelId)
         {
+            AiModelConfig? model = null;
             if (modelId.HasValue && modelId > 0)
             {
-                var specificModel = await _db.AiModels.FindAsync(modelId.Value);
-                if (specificModel != null) return specificModel;
+                model = await _db.AiModels.FindAsync(modelId.Value);
             }
 
-            var model = await _db.AiModels.FirstOrDefaultAsync(m => m.IsDefault);
+            model ??= await _db.AiModels.FirstOrDefaultAsync(m => m.IsDefault);
             if (model == null)
             {
-                // Fallback to a hardcoded Google default if DB is empty
+                // Fallback to a Google default if DB is empty
                 model = new AiModelConfig
                 {
                     ProviderName = "Google",
                     ModelName = "gemini-1.5-flash",
                     HostUrl = "https://generativelanguage.googleapis.com",
-                    ApiKey = Environment.GetEnvironmentVariable("GEMINI_API_KEY") ?? ""
+                    ApiKey = ""
                 };
+            }
+
+            // Cloud: seed JSON redacts keys; overlay from Apps secrets / env.
+            if (string.IsNullOrWhiteSpace(model.ApiKey))
+            {
+                model.ApiKey = ResolveEnvApiKey(model.ProviderName) ?? "";
             }
             return model;
         }
+
+        private static string? ResolveEnvApiKey(string? providerName)
+        {
+            var provider = providerName ?? "";
+            if (provider.Equals("Google", StringComparison.OrdinalIgnoreCase)
+                || provider.Contains("Gemini", StringComparison.OrdinalIgnoreCase))
+            {
+                return FirstNonEmpty(
+                    Environment.GetEnvironmentVariable("GEMINI_API_KEY"),
+                    Environment.GetEnvironmentVariable("GOOGLE_API_KEY"));
+            }
+            if (provider.Contains("X.AI", StringComparison.OrdinalIgnoreCase)
+                || provider.Contains("XAI", StringComparison.OrdinalIgnoreCase)
+                || provider.Contains("Grok", StringComparison.OrdinalIgnoreCase))
+            {
+                return FirstNonEmpty(
+                    Environment.GetEnvironmentVariable("XAI_API_KEY"),
+                    Environment.GetEnvironmentVariable("GROK_API_KEY"));
+            }
+            return FirstNonEmpty(
+                Environment.GetEnvironmentVariable("GEMINI_API_KEY"),
+                Environment.GetEnvironmentVariable("XAI_API_KEY"));
+        }
+
+        private static string? FirstNonEmpty(params string?[] values)
+            => values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
 
         public async Task<dynamic> ExtractDataAsync(byte[] fileBytes, string filename, string mimeType, string promptInstructions, int? modelId = null)
         {
