@@ -23,10 +23,10 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite($"Data Source={dbPath}"));
 
 // Custom Services
-builder.Services.AddScoped<KashFlowClient>(sp => 
+builder.Services.AddScoped<KashFlowClient>(sp =>
     new KashFlowClient(
-        builder.Configuration["KASHFLOW_USERNAME"],
-        builder.Configuration["KASHFLOW_PASSWORD"]
+        builder.Configuration["KASHFLOW_USERNAME"] ?? "",
+        builder.Configuration["KASHFLOW_PASSWORD"] ?? ""
     ));
 builder.Services.AddScoped<AiProcessor>();
 builder.Services.AddScoped<GoogleDriveService>();
