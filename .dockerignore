@@ -1,0 +1,13 @@
+**/bin
+**/obj
+**/node_modules
+**/.git
+**/.env
+**/.env*
+**/*.db
+**/*.db-*
+**/*.user
+client_secret.json
+.antigravitycli
+frontend/dist
+**/.DS_Store
