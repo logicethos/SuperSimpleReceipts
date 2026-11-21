@@ -526,25 +526,28 @@ namespace SuperSimpleReceipts.Api.Controllers
             // Seed defaults if empty
             if (models.Count == 0)
             {
+                // Keys come from env / secrets — never hardcode. Seeded learning DB import carries real keys.
+                var geminiKey = Environment.GetEnvironmentVariable("GEMINI_API_KEY") ?? "";
+                var xaiKey = Environment.GetEnvironmentVariable("XAI_API_KEY") ?? "";
                 var defaults = new List<AiModelConfig> {
                     new AiModelConfig {
                         ProviderName = "Google",
                         ModelName = "gemini-3-flash-preview",
                         IsDefault = true,
                         HostUrl = "https://generativelanguage.googleapis.com",
-                        ApiKey = "REDACTED"
+                        ApiKey = geminiKey
                     },
                     new AiModelConfig {
                         ProviderName = "Google",
                         ModelName = "gemini-3.1-pro-preview",
                         HostUrl = "https://generativelanguage.googleapis.com",
-                        ApiKey = "REDACTED"
+                        ApiKey = geminiKey
                     },
                     new AiModelConfig {
                         ProviderName = "X.AI",
                         ModelName = "grok-4.3",
                         HostUrl = "https://api.x.ai",
-                        ApiKey = "REDACTED",
+                        ApiKey = xaiKey,
                         UseReasoning = true
                     }
                 };

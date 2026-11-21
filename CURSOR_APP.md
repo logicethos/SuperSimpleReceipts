@@ -1,0 +1,33 @@
+# SSReceipts as a Cursor App
+
+## Goals
+
+- Host the web app (inbox → KashFlow) on Cursor Apps.
+- Keep the local SQLite file (`SuperSimpleReceipts.Api/kashflow_learning.db`) as the fallback store — never delete or reset it.
+- On first cloud boot, import `data/seed-from-local.json` into the provisioned Postgres database.
+
+## Local (fallback)
+
+- No `DATABASE_URL` → SQLite at `kashflow_learning.db`.
+- Printer spool watcher stays enabled unless `ENABLE_PRINT_SPOOL=false`.
+
+## Cloud / Cursor App
+
+- Set `DATABASE_URL` (or `ConnectionStrings__Default`) to the Cursor Postgres URL.
+- `ENABLE_PRINT_SPOOL=false` (Dockerfile default).
+- Secrets: `KASHFLOW_USERNAME`, `KASHFLOW_PASSWORD`, Google Drive client/token material, optional `GEMINI_API_KEY` / `XAI_API_KEY`.
+- Seed: `data/seed-from-local.json` is copied into the image; import runs when the DB is empty. Force with `SEED_IMPORT_FORCE=true`.
+
+## Refresh the seed from local
+
+```bash
+python3 tools/export-learning-db.py
+```
+
+Local SQLite is read-only for that script.
+
+## Deploy
+
+Use a **cloud agent** (Apps are not created from local agents):
+
+> Deploy this repo as a Cursor App. Use the Dockerfile. Provision Postgres. Do not enable the printer. On first boot import `data/seed-from-local.json`. Keep the app private. Ask for KashFlow and Google secrets via the Apps secrets UI.
