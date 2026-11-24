@@ -45,7 +45,7 @@ namespace SuperSimpleReceipts.Api.Services
             return model;
         }
 
-        public async Task<dynamic> ExtractDataAsync(byte[] fileBytes, string filename, string mimeType, string promptInstructions, int? modelId = null)
+        public virtual async Task<dynamic> ExtractDataAsync(byte[] fileBytes, string filename, string mimeType, string promptInstructions, int? modelId = null)
         {
             var startTime = DateTime.UtcNow;
             var config = await GetModelAsync(modelId);

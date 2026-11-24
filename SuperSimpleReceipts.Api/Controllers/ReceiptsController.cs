@@ -20,13 +20,15 @@ namespace SuperSimpleReceipts.Api.Controllers
         private readonly KashFlowClient _kf;
         private readonly GoogleDriveService _gdrive;
         private readonly ReceiptIngestService _ingest;
+        private readonly InboxService _inbox;
 
-        public ReceiptsController(AppDbContext db, KashFlowClient kf, GoogleDriveService gdrive, ReceiptIngestService ingest)
+        public ReceiptsController(AppDbContext db, KashFlowClient kf, GoogleDriveService gdrive, ReceiptIngestService ingest, InboxService inbox)
         {
             _db = db;
             _kf = kf;
             _gdrive = gdrive;
             _ingest = ingest;
+            _inbox = inbox;
         }
 
         [HttpGet("metadata")]
@@ -49,8 +51,7 @@ namespace SuperSimpleReceipts.Api.Controllers
         [HttpGet("inbox")]
         public async Task<IActionResult> GetInbox()
         {
-            Console.WriteLine("📥 API: Fetching inbox...");
-            var items = await _db.InboxItems.OrderByDescending(i => i.DateAdded).ToListAsync();
+            var items = await _inbox.ListAsync();
             return Ok(items.Select(i => new {
                 id = i.Id,
                 filename = i.Filename,
@@ -253,14 +254,7 @@ namespace SuperSimpleReceipts.Api.Controllers
         [HttpDelete("inbox/{id}")]
         public async Task<IActionResult> DeleteInboxItem(string id)
         {
-            Console.WriteLine($"🗑️ API: Deleting inbox item {id}...");
-            var item = await _db.InboxItems.FindAsync(id);
-            if (item != null)
-            {
-                _db.InboxItems.Remove(item);
-                await _db.SaveChangesAsync();
-                Console.WriteLine("✅ API: Item deleted.");
-            }
+            await _inbox.RemoveAsync(id);
             return Ok(new { status = "success" });
         }
 

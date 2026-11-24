@@ -1,9 +1,11 @@
 using Microsoft.EntityFrameworkCore;
+using SuperSimpleReceipts.Api.Mcp;
 using SuperSimpleReceipts.Api.Models;
 using SuperSimpleReceipts.Api.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using ModelContextProtocol.AspNetCore;
 using System.IO;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -17,8 +19,10 @@ builder.Services.AddControllers().AddNewtonsoftJson();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-// DB Context
-var dbPath = Path.Combine(Directory.GetCurrentDirectory(), "kashflow_learning.db");
+// DB Context. Database:Path overrides the default file so tests can use a throwaway database.
+var dbPath = builder.Configuration["Database:Path"];
+if (string.IsNullOrWhiteSpace(dbPath))
+    dbPath = Path.Combine(Directory.GetCurrentDirectory(), "kashflow_learning.db");
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite($"Data Source={dbPath}"));
 
@@ -31,7 +35,16 @@ builder.Services.AddScoped<KashFlowClient>(sp =>
 builder.Services.AddScoped<AiProcessor>();
 builder.Services.AddScoped<GoogleDriveService>();
 builder.Services.AddScoped<ReceiptIngestService>();
+builder.Services.AddScoped<InboxService>();
 builder.Services.AddHostedService<PrintSpoolWatcher>();
+
+builder.Services.AddMcpServer()
+    .WithHttpTransport(options =>
+    {
+        // Stateless Streamable HTTP: each POST to /mcp is its own request.
+        options.SessionMode = HttpServerSessionMode.Stateless;
+    })
+    .WithTools<ReceiptMcpTools>(ReceiptMcpTools.SerializerOptions);
 
 // CORS
 builder.Services.AddCors(options =>
@@ -95,6 +108,9 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseAuthorization();
 app.MapControllers();
+app.MapMcp("/mcp");
 app.MapFallbackToFile("index.html");
 
 app.Run();
+
+public partial class Program { }
