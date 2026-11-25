@@ -18,7 +18,7 @@ namespace SuperSimpleReceipts.Api.Mcp
         };
 
         [McpServerTool(Name = "list_inbox", UseStructuredContent = true)]
-        [Description("List purchase invoices waiting in the inbox, newest first. Same queue as GET /api/receipts/inbox, without the file bytes. Does not call KashFlow.")]
+        [Description("List purchase invoices waiting in the inbox, newest first. Same queue as GET /api/receipts/inbox, without the file bytes. Each item includes instructions when the submitter provided them. Does not call KashFlow.")]
         public static async Task<InboxListResponse> ListInbox(
             InboxService inbox,
             CancellationToken cancellationToken = default)
@@ -33,19 +33,21 @@ namespace SuperSimpleReceipts.Api.Mcp
                     Filename = i.Filename,
                     DateAdded = i.DateAdded,
                     ModelUsed = i.ExtractedModel,
-                    HasExtraction = !string.IsNullOrEmpty(i.ExtractedData)
+                    HasExtraction = !string.IsNullOrEmpty(i.ExtractedData),
+                    Instructions = string.IsNullOrWhiteSpace(i.Instructions) ? null : i.Instructions
                 }).ToList()
             };
         }
 
         [McpServerTool(Name = "submit_purchase_invoice", UseStructuredContent = true)]
-        [Description("Queue a purchase-invoice PDF in the inbox using the same ingest path as POST /api/receipts/analyze. Does not post the invoice to KashFlow.")]
+        [Description("Queue a purchase-invoice PDF in the inbox using the same ingest path as POST /api/receipts/analyze. Optional instructions are stored on the inbox item and shown in the review UI. Does not post the invoice or the instructions to KashFlow.")]
         public static async Task<SubmitPurchaseInvoiceResponse> SubmitPurchaseInvoice(
             ReceiptIngestService ingest,
             InboxService inbox,
             [Description("Original file name of the PDF.")] string filename,
             [Description("Base64-encoded PDF bytes.")] string pdf_base64,
             [Description("Run extraction again when this file is already in the inbox.")] bool force_reprocess = false,
+            [Description("Optional free-text note for the person reviewing this invoice. Shown in the inbox before posting. Not sent to KashFlow. Example: Enter as -£118.30 in GBP, same supplier and nominal as the original Cursor Pro receipt.")] string? instructions = null,
             CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(pdf_base64))
@@ -69,7 +71,8 @@ namespace SuperSimpleReceipts.Api.Mcp
                 "application/pdf",
                 id: null,
                 modelId: null,
-                force: force_reprocess);
+                force: force_reprocess,
+                instructions: instructions);
 
             if (!string.IsNullOrEmpty(result.Error) && string.IsNullOrEmpty(result.Id))
                 throw new McpException(result.Error);
@@ -114,6 +117,14 @@ namespace SuperSimpleReceipts.Api.Mcp
                 Message = message
             };
         }
+
+        [McpServerTool(Name = "remove_inbox", UseStructuredContent = true)]
+        [Description("Remove a purchase invoice from the SSReceipts inbox by id (from list_inbox). Does not delete history/processed invoices.")]
+        public static Task<RemoveInboxItemResponse> RemoveInbox(
+            InboxService inbox,
+            [Description("Inbox item id returned by list_inbox or submit_purchase_invoice.")] string id,
+            CancellationToken cancellationToken = default)
+            => RemoveInboxItem(inbox, id, cancellationToken);
 
         [McpServerTool(Name = "remove_inbox_item", UseStructuredContent = true)]
         [Description("Remove one row from the inbox. Same deletion as DELETE /api/receipts/inbox/{id}. Does not call KashFlow or change posted receipts.")]
@@ -163,6 +174,10 @@ namespace SuperSimpleReceipts.Api.Mcp
 
         [JsonPropertyName("has_extraction")]
         public bool HasExtraction { get; init; }
+
+        [JsonPropertyName("instructions")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+        public string? Instructions { get; init; }
     }
 
     public sealed class SubmitPurchaseInvoiceResponse

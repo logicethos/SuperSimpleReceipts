@@ -145,6 +145,10 @@ namespace SuperSimpleReceipts.Api.Models
 
         [Column("extracted_model")]
         public string? ExtractedModel { get; set; }
+
+        // Reviewer note from submit_purchase_invoice. Never copied onto the KashFlow receipt.
+        [Column("instructions")]
+        public string? Instructions { get; set; }
         
         [Column("date_added")]
         public DateTime DateAdded { get; set; } = DateTime.UtcNow;

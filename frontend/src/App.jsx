@@ -408,6 +408,15 @@ function App() {
     return formatted;
   };
 
+  const syncSelectedInstructions = (items) => {
+    setCurrentInvoice(prev => {
+      if (!prev) return prev;
+      const fresh = items.find(item => item.id === prev.id);
+      if (!fresh || (fresh.instructions ?? null) === (prev.instructions ?? null)) return prev;
+      return { ...prev, instructions: fresh.instructions ?? null };
+    });
+  };
+
   const fetchMetadata = async () => {
     try {
       const res = await axios.get(`${API_BASE}/metadata`);
@@ -421,6 +430,7 @@ function App() {
     try {
       const res = await axios.get(`${API_BASE}/inbox`);
       setEmails(res.data);
+      syncSelectedInstructions(res.data);
       
       const cachedResults = {};
       res.data.forEach(item => {
@@ -450,6 +460,7 @@ function App() {
       const res = await axios.get(`${API_BASE}/fetch-emails`);
       // Sync also returns the updated inbox list
       setEmails(res.data);
+      syncSelectedInstructions(res.data);
       
       const cachedResults = {};
       res.data.forEach(item => {
@@ -829,6 +840,17 @@ function App() {
         return !isNaN(codeNum) && codeNum >= start && codeNum <= end;
     });
   };
+
+  const reviewInstructions = currentInvoice?.instructions?.trim() || '';
+  const instructionsBox = reviewInstructions ? (
+    <div className="w-full rounded-[1.75rem] border-2 border-amber-400 bg-amber-50 px-6 py-5 text-left shadow-sm">
+      <div className="flex items-center gap-2 text-amber-800">
+        <Info size={16} />
+        <span className="text-[10px] font-black uppercase tracking-[0.2em]">Instructions</span>
+      </div>
+      <p className="mt-3 text-base font-semibold leading-relaxed text-amber-950 whitespace-pre-wrap">{reviewInstructions}</p>
+    </div>
+  ) : null;
 
   return (
     <div className="flex flex-col h-screen bg-[#f8fafc] font-sans text-slate-900 overflow-hidden">
@@ -1289,6 +1311,11 @@ function App() {
                         <p className={`text-sm font-extrabold truncate ${currentInvoice?.id === email.id ? 'text-slate-900' : (result?.is_duplicate ? 'text-rose-900' : 'text-slate-600 group-hover:text-slate-900')}`}>
                           {result?.supplier_name || email.filename}
                         </p>
+                        {email.instructions?.trim() && (
+                          <p className="mt-1 text-[11px] font-semibold leading-snug text-amber-800 line-clamp-2 normal-case tracking-normal">
+                            {email.instructions.trim()}
+                          </p>
+                        )}
                         <div className="flex items-center gap-2 mt-1">
                           {isProcessing ? (
                             <span className="text-[10px] text-indigo-500 font-black uppercase tracking-widest animate-pulse">Extracting...</span>
@@ -1386,6 +1413,7 @@ function App() {
 
                       return formData.error ? (
                         <div className="flex-1 flex flex-col items-center justify-center p-20 text-center space-y-6">
+                          {instructionsBox}
                           <div className="w-20 h-20 bg-rose-50 rounded-full flex items-center justify-center text-rose-600 shadow-xl shadow-rose-100">
                              <AlertCircle size={40} />
                           </div>
@@ -1715,7 +1743,9 @@ function App() {
                                     <span>{formData._stats.input_tokens + formData._stats.output_tokens} tokens</span>
                                  </div>
                               </div>
-                            )}                            <button 
+                            )}
+                            {instructionsBox}
+                            <button 
                               onClick={handlePost} 
                               disabled={loading || isTotalInvalid} 
                               className={`w-full text-white font-black py-8 rounded-[2.5rem] shadow-[0_20px_50px_rgba(79,70,229,0.3)] transform active:scale-[0.98] transition-all flex items-center justify-center gap-4 disabled:opacity-50 text-2xl group ${isTotalInvalid ? 'bg-slate-400 cursor-not-allowed shadow-none' : 'bg-indigo-600 hover:bg-indigo-700'}`}
@@ -1728,6 +1758,7 @@ function App() {
                   })()
                    : (
                     <div className="flex-1 flex flex-col items-center justify-center p-20 text-center space-y-8">
+                      {instructionsBox}
                       <div className="relative">
                         <div className="w-24 h-24 border-8 border-slate-50 border-t-indigo-600 rounded-full animate-spin"></div>
                         <Zap className="absolute inset-0 m-auto text-indigo-600 fill-current" size={32} />

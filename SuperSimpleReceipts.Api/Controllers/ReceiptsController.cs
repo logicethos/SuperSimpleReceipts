@@ -60,7 +60,8 @@ namespace SuperSimpleReceipts.Api.Controllers
                 date = i.DateAdded,
                 file_hash = i.FileHash,
                 extracted_data = !string.IsNullOrEmpty(i.ExtractedData) ? JsonConvert.DeserializeObject<dynamic>(i.ExtractedData) : null,
-                model_used = i.ExtractedModel
+                model_used = i.ExtractedModel,
+                instructions = i.Instructions
             }));
         }
 
@@ -75,13 +76,19 @@ namespace SuperSimpleReceipts.Api.Controllers
                 if (string.IsNullOrEmpty(base64Data)) return BadRequest("No file data provided.");
                 byte[] fileBytes = Convert.FromBase64String(base64Data);
 
+                var body = (JObject)request;
+                string? instructions = body["instructions"]?.Type == JTokenType.String
+                    ? body["instructions"]!.ToString()
+                    : null;
+
                 var result = await _ingest.IngestAsync(
                     fileBytes,
                     filename,
                     mimeType,
                     (string)request.id,
                     (int?)request.model_id,
-                    (bool?)request.force_reprocess == true
+                    (bool?)request.force_reprocess == true,
+                    instructions
                 );
 
                 if (result.Error != null) return Ok(new { error = result.Error });
