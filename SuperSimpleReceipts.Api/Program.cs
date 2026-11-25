@@ -89,6 +89,14 @@ using (var scope = app.Services.CreateScope())
                 cmd.CommandText = "ALTER TABLE processed_invoices ADD COLUMN supplier_name TEXT;";
                 cmd.ExecuteNonQuery();
             }
+
+            // Optional submitter instructions on inbox rows. New databases get the column from the model.
+            cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('inbox_items') WHERE name='instructions';";
+            if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) {
+                Console.WriteLine("🛠️ DB: Adding 'instructions' column...");
+                cmd.CommandText = "ALTER TABLE inbox_items ADD COLUMN instructions TEXT;";
+                cmd.ExecuteNonQuery();
+            }
         }
         conn.Close();
     } catch (Exception ex) {

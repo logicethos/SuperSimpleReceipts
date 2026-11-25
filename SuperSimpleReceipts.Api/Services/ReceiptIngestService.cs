@@ -30,7 +30,7 @@ namespace SuperSimpleReceipts.Api.Services
             _ai = ai;
         }
 
-        public async Task<ReceiptIngestResult> IngestAsync(byte[] fileBytes, string filename, string? mimeType, string? id = null, int? modelId = null, bool force = false)
+        public async Task<ReceiptIngestResult> IngestAsync(byte[] fileBytes, string filename, string? mimeType, string? id = null, int? modelId = null, bool force = false, string? instructions = null)
         {
             if (fileBytes == null || fileBytes.Length == 0)
             {
@@ -57,6 +57,9 @@ namespace SuperSimpleReceipts.Api.Services
                 };
             }
 
+            bool instructionsProvided = instructions != null;
+            string? normalizedInstructions = NormalizeInstructions(instructions);
+
             var existingItem = await _db.InboxItems.FirstOrDefaultAsync(i => i.FileHash == fHash);
             if (existingItem == null)
             {
@@ -68,10 +71,15 @@ namespace SuperSimpleReceipts.Api.Services
                     Data = base64Data,
                     MimeType = mimeType,
                     FileHash = fHash,
+                    Instructions = normalizedInstructions,
                     DateAdded = DateTime.UtcNow
                 };
                 _db.InboxItems.Add(existingItem);
                 await _db.SaveChangesAsync();
+            }
+            else if (instructionsProvided)
+            {
+                existingItem.Instructions = normalizedInstructions;
             }
 
             if (string.IsNullOrEmpty(existingItem.ExtractedData) || force)
@@ -116,6 +124,10 @@ namespace SuperSimpleReceipts.Api.Services
                     };
                 }
             }
+            else if (instructionsProvided)
+            {
+                await _db.SaveChangesAsync();
+            }
 
             return new ReceiptIngestResult
             {
@@ -132,6 +144,12 @@ namespace SuperSimpleReceipts.Api.Services
             foreach (var p in prompts) sb.AppendLine($"- {p.FieldKey}: {p.Prompt}");
             sb.AppendLine("\nReturn ONLY valid JSON with 'line_items' array.");
             return sb.ToString();
+        }
+
+        private static string? NormalizeInstructions(string? instructions)
+        {
+            if (string.IsNullOrWhiteSpace(instructions)) return null;
+            return instructions.Trim();
         }
 
         private static string GetFileHash(byte[] bytes)

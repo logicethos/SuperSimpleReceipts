@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Data.Sqlite;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
@@ -25,7 +26,7 @@ public class ReceiptMcpTests
         await using var session = await McpSession.StartAsync();
         var tools = await session.Client.ListToolsAsync();
         Assert.Equal(
-            new[] { "list_inbox", "remove_inbox_item", "submit_purchase_invoice" },
+            new[] { "list_inbox", "remove_inbox", "remove_inbox_item", "submit_purchase_invoice" },
             tools.Select(t => t.Name).OrderBy(n => n).ToArray());
 
         var submit = tools.Single(t => t.Name == "submit_purchase_invoice");
@@ -33,6 +34,19 @@ public class ReceiptMcpTests
         Assert.Contains("\"filename\"", input);
         Assert.Contains("\"pdf_base64\"", input);
         Assert.Contains("\"force_reprocess\"", input);
+        Assert.Contains("\"instructions\"", input);
+        using (var schema = JsonDocument.Parse(input))
+        {
+            var required = schema.RootElement.GetProperty("required").EnumerateArray()
+                .Select(item => item.GetString())
+                .ToArray();
+            Assert.Contains("filename", required);
+            Assert.Contains("pdf_base64", required);
+            Assert.DoesNotContain("instructions", required);
+            Assert.DoesNotContain("force_reprocess", required);
+        }
+        Assert.Contains("instructions", submit.Description, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("KashFlow", submit.Description);
 
         var remove = tools.Single(t => t.Name == "remove_inbox_item");
         Assert.Contains("\"id\"", remove.JsonSchema.GetRawText());
@@ -90,6 +104,7 @@ public class ReceiptMcpTests
         Assert.Equal("stub-model", item.GetProperty("model_used").GetString());
         Assert.True(item.GetProperty("has_extraction").GetBoolean());
         Assert.True(item.GetProperty("date_added").GetString() is { Length: > 0 });
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("instructions").ValueKind);
         Assert.False(item.TryGetProperty("data", out _));
 
         var httpInboxResponse = await session.Http.GetAsync("/api/receipts/inbox");
@@ -106,6 +121,7 @@ public class ReceiptMcpTests
         Assert.True(httpItem.TryGetProperty("file_hash", out _));
         Assert.True(httpItem.TryGetProperty("extracted_data", out _));
         Assert.Equal("stub-model", httpItem.GetProperty("model_used").GetString());
+        Assert.Equal(JsonValueKind.Null, httpItem.GetProperty("instructions").ValueKind);
         Assert.False(httpItem.TryGetProperty("date_added", out _));
 
         var before = await session.TableCountsAsync();
@@ -232,6 +248,156 @@ public class ReceiptMcpTests
         }
     }
 
+    [Fact]
+    public async Task Submit_StoresInstructions_AndLeavesThemOutOfExtraction()
+    {
+        await using var session = await McpSession.StartAsync();
+        const string note = "Enter as -£118.30 in GBP, same supplier and nominal as the original Cursor Pro receipt.";
+        var pdf = Pdf("credit");
+
+        var submitted = await session.CallAsync("submit_purchase_invoice", new Dictionary<string, object?>
+        {
+            ["filename"] = "cursor-pro-credit.pdf",
+            ["pdf_base64"] = Convert.ToBase64String(pdf),
+            ["instructions"] = "  " + note + "  "
+        });
+        var inboxId = submitted.GetProperty("inbox_id").GetString();
+        Assert.False(string.IsNullOrEmpty(inboxId));
+
+        var listed = await session.CallAsync("list_inbox");
+        var item = listed.GetProperty("items").EnumerateArray().Single();
+        Assert.Equal(note, item.GetProperty("instructions").GetString());
+
+        var httpInbox = await session.Http.GetFromJsonAsync<JsonElement>("/api/receipts/inbox");
+        var httpItem = httpInbox.EnumerateArray().Single();
+        Assert.Equal(note, httpItem.GetProperty("instructions").GetString());
+        var extracted = httpItem.GetProperty("extracted_data").GetRawText();
+        Assert.DoesNotContain("118.30", extracted);
+        Assert.DoesNotContain("instructions", extracted);
+
+        await using (var db = session.Factory.CreateDb())
+        {
+            var row = await db.InboxItems.SingleAsync();
+            Assert.Equal(note, row.Instructions);
+            Assert.DoesNotContain(note, row.ExtractedData);
+        }
+
+        var callsAfterSubmit = session.Factory.Ai.Calls;
+        var kept = await session.CallAsync("submit_purchase_invoice", new Dictionary<string, object?>
+        {
+            ["filename"] = "cursor-pro-credit.pdf",
+            ["pdf_base64"] = Convert.ToBase64String(pdf)
+        });
+        Assert.Equal(inboxId, kept.GetProperty("inbox_id").GetString());
+        Assert.Equal(callsAfterSubmit, session.Factory.Ai.Calls);
+        var stillThere = (await session.CallAsync("list_inbox")).GetProperty("items")[0];
+        Assert.Equal(note, stillThere.GetProperty("instructions").GetString());
+
+        var replaced = await session.CallAsync("submit_purchase_invoice", new Dictionary<string, object?>
+        {
+            ["filename"] = "cursor-pro-credit.pdf",
+            ["pdf_base64"] = Convert.ToBase64String(pdf),
+            ["instructions"] = "Use the supplier already on the original receipt."
+        });
+        Assert.Equal(inboxId, replaced.GetProperty("inbox_id").GetString());
+        Assert.Equal(
+            "Use the supplier already on the original receipt.",
+            (await session.CallAsync("list_inbox")).GetProperty("items")[0].GetProperty("instructions").GetString());
+
+        await session.CallAsync("submit_purchase_invoice", new Dictionary<string, object?>
+        {
+            ["filename"] = "cursor-pro-credit.pdf",
+            ["pdf_base64"] = Convert.ToBase64String(pdf),
+            ["instructions"] = "   "
+        });
+        Assert.Equal(
+            JsonValueKind.Null,
+            (await session.CallAsync("list_inbox")).GetProperty("items")[0].GetProperty("instructions").ValueKind);
+
+        var analyzed = await session.Http.PostAsJsonAsync("/api/receipts/analyze", new
+        {
+            filename = "from-http-note.pdf",
+            data = Convert.ToBase64String(Pdf("http-note")),
+            mimeType = "application/pdf",
+            instructions = "Hold this until the supplier exists."
+        });
+        Assert.True(analyzed.IsSuccessStatusCode, await analyzed.Content.ReadAsStringAsync());
+        var analyzedBody = await analyzed.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(analyzedBody.TryGetProperty("instructions", out _));
+        var analyzedId = analyzedBody.GetProperty("id").GetString();
+        var analyzedRow = (await session.CallAsync("list_inbox")).GetProperty("items").EnumerateArray()
+            .Single(row => row.GetProperty("id").GetString() == analyzedId);
+        Assert.Equal("Hold this until the supplier exists.", analyzedRow.GetProperty("instructions").GetString());
+
+        var removed = await session.CallAsync("remove_inbox", new Dictionary<string, object?>
+        {
+            ["id"] = inboxId
+        });
+        Assert.Equal("removed", removed.GetProperty("status").GetString());
+        Assert.Equal(inboxId, removed.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task Startup_AddsInstructionsColumnWithoutDroppingRows()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"ssreceipts-migrate-{Guid.NewGuid():N}.db");
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE inbox_items (
+                    id TEXT NOT NULL CONSTRAINT PK_inbox_items PRIMARY KEY,
+                    filename TEXT,
+                    data TEXT,
+                    mime_type TEXT,
+                    file_hash TEXT,
+                    extracted_data TEXT,
+                    extracted_model TEXT,
+                    date_added TEXT NOT NULL
+                );
+                INSERT INTO inbox_items (id, filename, date_added) VALUES ('keep-me', 'old.pdf', '2026-01-01 00:00:00');
+                CREATE TABLE processed_invoices (
+                    file_hash TEXT NOT NULL CONSTRAINT PK_processed_invoices PRIMARY KEY,
+                    filename TEXT,
+                    kashflow_receipt_id INTEGER NOT NULL,
+                    extracted_data TEXT,
+                    extracted_model TEXT,
+                    google_drive_file_id TEXT,
+                    invoice_date TEXT,
+                    supplier_name TEXT,
+                    processed_at TEXT NOT NULL
+                );
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        try
+        {
+            await using var factory = new ApiFactory(dbPath);
+            using var client = factory.CreateClient();
+            var response = await client.GetAsync("/api/receipts/inbox");
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.True(response.IsSuccessStatusCode, body);
+            using var doc = JsonDocument.Parse(body);
+            var item = doc.RootElement.EnumerateArray().Single();
+            Assert.Equal("keep-me", item.GetProperty("id").GetString());
+            Assert.Equal("old.pdf", item.GetProperty("filename").GetString());
+            Assert.Equal(JsonValueKind.Null, item.GetProperty("instructions").ValueKind);
+        }
+        finally
+        {
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            {
+                var path = dbPath + suffix;
+                if (File.Exists(path))
+                {
+                    try { File.Delete(path); } catch { }
+                }
+            }
+        }
+    }
+
     private static string Text(CallToolResult result)
         => string.Join("\n", result.Content.OfType<TextContentBlock>().Select(block => block.Text));
 
@@ -315,7 +481,17 @@ public class ReceiptMcpTests
     private sealed class ApiFactory : WebApplicationFactory<Program>
     {
         public StubAiState Ai { get; } = new();
-        public string DbPath { get; } = Path.Combine(Path.GetTempPath(), $"ssreceipts-mcp-{Guid.NewGuid():N}.db");
+        public ApiFactory()
+            : this(Path.Combine(Path.GetTempPath(), $"ssreceipts-mcp-{Guid.NewGuid():N}.db"))
+        {
+        }
+
+        public ApiFactory(string dbPath)
+        {
+            DbPath = dbPath;
+        }
+
+        public string DbPath { get; }
 
         public AppDbContext CreateDb()
         {
