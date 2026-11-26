@@ -1311,11 +1311,6 @@ function App() {
                         <p className={`text-sm font-extrabold truncate ${currentInvoice?.id === email.id ? 'text-slate-900' : (result?.is_duplicate ? 'text-rose-900' : 'text-slate-600 group-hover:text-slate-900')}`}>
                           {result?.supplier_name || email.filename}
                         </p>
-                        {email.instructions?.trim() && (
-                          <p className="mt-1 text-[11px] font-semibold leading-snug text-amber-800 line-clamp-2 normal-case tracking-normal">
-                            {email.instructions.trim()}
-                          </p>
-                        )}
                         <div className="flex items-center gap-2 mt-1">
                           {isProcessing ? (
                             <span className="text-[10px] text-indigo-500 font-black uppercase tracking-widest animate-pulse">Extracting...</span>
