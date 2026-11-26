@@ -38,13 +38,24 @@ builder.Services.AddScoped<ReceiptIngestService>();
 builder.Services.AddScoped<InboxService>();
 builder.Services.AddHostedService<PrintSpoolWatcher>();
 
+builder.Services.AddHttpClient(WebhookHttpTransport.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
+builder.Services.AddSingleton<WebhookSettingsStore>();
+builder.Services.AddSingleton<IWebhookTransport, WebhookHttpTransport>();
+builder.Services.AddSingleton<PurchaseInvoiceWebhook>();
+builder.Services.AddSingleton<IPurchaseInvoiceWebhook>(sp => sp.GetRequiredService<PurchaseInvoiceWebhook>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<PurchaseInvoiceWebhook>());
+
 builder.Services.AddMcpServer()
     .WithHttpTransport(options =>
     {
         // Stateless Streamable HTTP: each POST to /mcp is its own request.
         options.SessionMode = HttpServerSessionMode.Stateless;
     })
-    .WithTools<ReceiptMcpTools>(ReceiptMcpTools.SerializerOptions);
+    .WithTools<ReceiptMcpTools>(ReceiptMcpTools.SerializerOptions)
+    .WithTools<WebhookMcpTools>(ReceiptMcpTools.SerializerOptions);
 
 // CORS
 builder.Services.AddCors(options =>
@@ -95,6 +106,14 @@ using (var scope = app.Services.CreateScope())
             if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) {
                 Console.WriteLine("🛠️ DB: Adding 'instructions' column...");
                 cmd.CommandText = "ALTER TABLE inbox_items ADD COLUMN instructions TEXT;";
+                cmd.ExecuteNonQuery();
+            }
+
+            // Webhook URL and secret saved by set_webhook. New databases already have app_config.
+            cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='app_config';";
+            if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) {
+                Console.WriteLine("🛠️ DB: Creating 'app_config' table...");
+                cmd.CommandText = "CREATE TABLE app_config (key TEXT NOT NULL CONSTRAINT PK_app_config PRIMARY KEY, value TEXT);";
                 cmd.ExecuteNonQuery();
             }
         }

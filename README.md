@@ -79,6 +79,71 @@ Same deletion as `DELETE /api/receipts/inbox/{id}`: the row is removed from `inb
 
 An unknown id is a tool error: `Inbox item '{id}' was not found.` The HTTP delete endpoint still returns `{ "status": "success" }` when the id is missing; only the MCP tool reports not-found.
 
+## Outgoing webhook
+
+When a reviewer approves an inbox item and KashFlow accepts the receipt (`POST /api/receipts/confirm` returns success), the API queues a JSON POST to the configured webhook. The confirm call does not wait for that POST. A webhook failure is logged and retried, and it does not change the confirm response.
+
+Deleting an inbox item (`DELETE /api/receipts/inbox/{id}`, `remove_inbox`, or `remove_inbox_item`) queues `purchase_invoice.removed`. That delete still does not call KashFlow.
+
+If the effective URL is empty, the API does not send anything.
+
+### Configuration
+
+`Webhook:Url` and `Webhook:Secret` in appsettings, or the environment variables `WEBHOOK__URL` and `WEBHOOK__SECRET` (including in `.env`). A URL and secret saved with `set_webhook` are stored in the `app_config` table and override those values until `clear_webhook`.
+
+The secret is sent only as the `Authorization` header and as the HMAC key. `get_webhook` reports whether a secret is set and does not return it. The API does not log the secret.
+
+### Request
+
+`Content-Type: application/json`
+
+`Authorization: Bearer <secret>`
+
+`X-Hub-Signature-256: sha256=<lowercase hex HMAC-SHA256 of the raw body, keyed with the secret>`
+
+The signature covers the exact bytes of the body. Delivery tries three times (immediately, then after 250ms, then after 1s) and logs the host, event name, and HTTP status.
+
+`kashflow_receipt_number` is the integer KashFlow's InsertReceipt2 call returns. This API also stores that integer as `processed_invoices.kashflow_receipt_id`. `kashflow_receipt_id` in the payload is null because the insert call does not return `ReceiptDBId`. Other unknown fields are null.
+
+```json
+{
+  "event": "purchase_invoice.accepted",
+  "inbox_id": "3f1c0c2e-6b4a-4f0e-9c1a-8a0e5d2b7c41",
+  "filename": "cursor-pro-credit.pdf",
+  "kashflow_receipt_number": 4821,
+  "kashflow_receipt_id": null,
+  "supplier_code": "CURSOR",
+  "supplier_name": "Cursor",
+  "invoice_date": "2026-11-24",
+  "invoice_reference": "INV-1042",
+  "net": 98.58,
+  "vat": 19.72,
+  "gross": 118.30,
+  "currency": "GBP",
+  "instructions": "Enter as -£118.30 in GBP, same supplier and nominal as the original Cursor Pro receipt.",
+  "accepted_at": "2026-11-26T01:03:00.000Z"
+}
+```
+
+`purchase_invoice.removed` uses the same fields. Amounts and supplier name come from the stored extraction when it has them. `accepted_at` is null and `removed_at` is the UTC time of the delete. `instructions` is the reviewer note from the inbox row.
+
+### MCP tools
+
+These are on the same `/mcp` endpoint.
+
+| Tool | Description |
+| --- | --- |
+| `set_webhook(url, secret)` | Save an absolute `http` or `https` URL and the secret. Both are required. An empty secret clears the secret while still overriding configuration. |
+| `get_webhook()` | `{ "url", "secret_set", "source" }`. `source` is `stored`, `appsettings`, or `none`. |
+| `clear_webhook()` | Delete the saved URL and secret so configuration applies again. |
+| `test_webhook()` | POST one `webhook.test` event, signed the same way, and return `{ "event": "webhook.test", "http_status": 204 }`. One attempt, no retry. |
+
+`webhook.test` body:
+
+```json
+{ "event": "webhook.test", "sent_at": "2026-11-26T01:03:00.000Z" }
+```
+
 ## Updating an existing database
 
-Startup adds `inbox_items.instructions` with `ALTER TABLE` when that column is missing. It does not delete or rebuild `kashflow_learning.db`. Restart the API after updating the code. The UI is the React build in `SuperSimpleReceipts.Api/wwwroot`; rebuild `frontend` into that folder when serving the app from the API.
+Startup adds `inbox_items.instructions` with `ALTER TABLE` when that column is missing, and creates `app_config` when that table is missing. It does not delete or rebuild `kashflow_learning.db`. Restart the API after updating the code. The UI is the React build in `SuperSimpleReceipts.Api/wwwroot`; rebuild `frontend` into that folder when serving the app from the API. A webhook URL saved with `set_webhook` is read on each delivery, so changing it does not require a restart.

@@ -26,7 +26,17 @@ public class ReceiptMcpTests
         await using var session = await McpSession.StartAsync();
         var tools = await session.Client.ListToolsAsync();
         Assert.Equal(
-            new[] { "list_inbox", "remove_inbox", "remove_inbox_item", "submit_purchase_invoice" },
+            new[]
+            {
+                "clear_webhook",
+                "get_webhook",
+                "list_inbox",
+                "remove_inbox",
+                "remove_inbox_item",
+                "set_webhook",
+                "submit_purchase_invoice",
+                "test_webhook"
+            },
             tools.Select(t => t.Name).OrderBy(n => n).ToArray());
 
         var submit = tools.Single(t => t.Name == "submit_purchase_invoice");
