@@ -1367,21 +1367,19 @@ function App() {
 
                 {/* RIGHT PANEL - SMART FORM (Exactly 50%) */}
                 <div className="w-1/2 h-full bg-white overflow-y-auto flex flex-col">
-                  <div className="pt-4 pb-4 px-12 border-b border-slate-50 flex items-center justify-between">
-                    <div className="flex items-center">
-                      <img 
-                        src="https://www.charteredaccountantschichester.com/wp-content/uploads/kashflow-logo-normal-color-1.jpg" 
-                        alt="KashFlow" 
-                        className="h-11 w-auto"
-                      />
-                    </div>
-                    {processingIds.has(currentInvoice.id) && (
-                      <div className="flex items-center gap-3 bg-indigo-50 px-5 py-3 rounded-2xl border border-indigo-100">
-                        <Loader2 className="animate-spin text-indigo-600" size={24} />
-                        <span className="text-xs font-black text-indigo-600 uppercase tracking-widest">AI Extraction Active</span>
+                  {(reviewInstructions || processingIds.has(currentInvoice.id)) && (
+                    <div className="pt-4 pb-4 px-12 border-b border-slate-50 flex items-start justify-between gap-6">
+                      <div className="min-w-0 flex-1">
+                        {instructionsBox}
                       </div>
-                    )}
-                  </div>
+                      {processingIds.has(currentInvoice.id) && (
+                        <div className="flex shrink-0 items-center gap-3 bg-indigo-50 px-5 py-3 rounded-2xl border border-indigo-100">
+                          <Loader2 className="animate-spin text-indigo-600" size={24} />
+                          <span className="text-xs font-black text-indigo-600 uppercase tracking-widest">AI Extraction Active</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {formData ? (() => {
                       const currentNet = Math.round((parseFloat(formData?.line_items?.[0]?.unit_net) || 0) * 100) / 100;
@@ -1413,7 +1411,6 @@ function App() {
 
                       return formData.error ? (
                         <div className="flex-1 flex flex-col items-center justify-center p-20 text-center space-y-6">
-                          {instructionsBox}
                           <div className="w-20 h-20 bg-rose-50 rounded-full flex items-center justify-center text-rose-600 shadow-xl shadow-rose-100">
                              <AlertCircle size={40} />
                           </div>
@@ -1744,7 +1741,6 @@ function App() {
                                  </div>
                               </div>
                             )}
-                            {instructionsBox}
                             <button 
                               onClick={handlePost} 
                               disabled={loading || isTotalInvalid} 
@@ -1758,7 +1754,6 @@ function App() {
                   })()
                    : (
                     <div className="flex-1 flex flex-col items-center justify-center p-20 text-center space-y-8">
-                      {instructionsBox}
                       <div className="relative">
                         <div className="w-24 h-24 border-8 border-slate-50 border-t-indigo-600 rounded-full animate-spin"></div>
                         <Zap className="absolute inset-0 m-auto text-indigo-600 fill-current" size={32} />
