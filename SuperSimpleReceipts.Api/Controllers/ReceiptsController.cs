@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
@@ -21,14 +22,16 @@ namespace SuperSimpleReceipts.Api.Controllers
         private readonly GoogleDriveService _gdrive;
         private readonly ReceiptIngestService _ingest;
         private readonly InboxService _inbox;
+        private readonly IPurchaseInvoiceWebhook _webhook;
 
-        public ReceiptsController(AppDbContext db, KashFlowClient kf, GoogleDriveService gdrive, ReceiptIngestService ingest, InboxService inbox)
+        public ReceiptsController(AppDbContext db, KashFlowClient kf, GoogleDriveService gdrive, ReceiptIngestService ingest, InboxService inbox, IPurchaseInvoiceWebhook webhook)
         {
             _db = db;
             _kf = kf;
             _gdrive = gdrive;
             _ingest = ingest;
             _inbox = inbox;
+            _webhook = webhook;
         }
 
         [HttpGet("metadata")]
@@ -400,6 +403,22 @@ namespace SuperSimpleReceipts.Api.Controllers
                         inboxItem = await _db.InboxItems.FindAsync(inboxId);
                     }
 
+                    string sCode = "UNK";
+                    try {
+                        var allSuppliers = await _kf.GetSuppliersAsync();
+                        var matchedS = allSuppliers.FirstOrDefault(s => (int)s.SupplierID == sId);
+                        if (matchedS != null) sCode = (string)matchedS.Code;
+                    } catch {}
+
+                    string archiveReference = "NOREF";
+                    var postedInvoice = invoice as JObject;
+                    if (postedInvoice != null)
+                    {
+                        var rawReference = postedInvoice["reference"] ?? postedInvoice["Reference"];
+                        if (rawReference != null && rawReference.Type != JTokenType.Null && !string.IsNullOrWhiteSpace(rawReference.ToString()))
+                            archiveReference = rawReference.ToString();
+                    }
+
                     byte[]? pdfBytes = null;
                     string? pdfMime = "application/pdf";
                     string? originalName = filename;
@@ -422,15 +441,7 @@ namespace SuperSimpleReceipts.Api.Controllers
                     {
                         try
                         {
-                            string sCode = "UNK";
-                            try {
-                                var allSuppliers = await _kf.GetSuppliersAsync();
-                                var matchedS = allSuppliers.FirstOrDefault(s => (int)s.SupplierID == sId);
-                                if (matchedS != null) sCode = (string)matchedS.Code;
-                            } catch {}
-
-                            string reference = (string)invoice.reference ?? (string)invoice.Reference ?? "NOREF";
-                            string formattedFilename = GoogleDriveService.BuildArchiveFilename(sCode, confirmedInvoiceDate, reference, originalName);
+                            string formattedFilename = GoogleDriveService.BuildArchiveFilename(sCode, confirmedInvoiceDate, archiveReference, originalName);
 
                             Console.WriteLine($"📤 API: Uploading to Google Drive as {formattedFilename}...");
                             string driveId = await _gdrive.UploadFileAsync(pdfBytes, formattedFilename, pdfMime!, confirmedInvoiceDate);
@@ -460,6 +471,18 @@ namespace SuperSimpleReceipts.Api.Controllers
 
                     await _db.SaveChangesAsync();
                     Console.WriteLine("✅ API: All persistence tasks successful.");
+                    PublishAcceptedWebhook(
+                        invoice as JObject,
+                        lines,
+                        inboxId,
+                        filename,
+                        res,
+                        sCode,
+                        sName,
+                        confirmedInvoiceDate,
+                        dateStr,
+                        archiveReference == "NOREF" ? null : archiveReference,
+                        inboxItem?.Instructions);
                     return Ok(new { status = "success", receipt_id = res, drive_uploaded = driveError == null, drive_error = driveError, drive_auth_error = driveAuthError });
                 }
 
@@ -478,6 +501,92 @@ namespace SuperSimpleReceipts.Api.Controllers
             } catch (Exception e) {
                 Console.WriteLine($"❌ API: Confirmation failed: {e.Message}\n{e.StackTrace}");
                 return StatusCode(500, new { error = e.Message });
+            }
+        }
+
+        private void PublishAcceptedWebhook(
+            JObject? invoice,
+            JArray? lines,
+            string? inboxId,
+            string? filename,
+            int receiptNumber,
+            string? supplierCode,
+            string? supplierName,
+            DateTime? invoiceDate,
+            string? rawInvoiceDate,
+            string? invoiceReference,
+            string? instructions)
+        {
+            try
+            {
+                decimal? net = SumMoney(lines, "unit_net", "UnitNet")
+                    ?? Money(invoice?["net_total"] ?? invoice?["NetAmount"]);
+                decimal? vat = Money(invoice?["vat_total"] ?? invoice?["VATAmount"])
+                    ?? SumMoney(lines, "vat_total", "VatAmount");
+                decimal? gross = Money(invoice?["total"] ?? invoice?["GrossAmount"]);
+                if (gross == null && net != null && vat != null) gross = net.Value + vat.Value;
+
+                string? currency = null;
+                var currencyToken = invoice?["currency_code"] ?? invoice?["CurrencyCode"];
+                if (currencyToken != null && currencyToken.Type != JTokenType.Null)
+                    currency = currencyToken.ToString();
+
+                var code = string.IsNullOrWhiteSpace(supplierCode) || supplierCode == "UNK" ? null : supplierCode;
+                var body = PurchaseInvoiceWebhookPayload.Accepted(
+                    inboxId,
+                    filename,
+                    receiptNumber,
+                    kashflowReceiptId: null,
+                    code,
+                    supplierName,
+                    PurchaseInvoiceWebhookPayload.FormatInvoiceDate(invoiceDate, rawInvoiceDate),
+                    invoiceReference,
+                    net,
+                    vat,
+                    gross,
+                    currency,
+                    instructions,
+                    DateTime.UtcNow);
+                _webhook.Publish(body);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"⚠️ API: Webhook was not queued: {ex.Message}");
+            }
+        }
+
+        private static decimal? SumMoney(JArray? lines, string snake, string pascal)
+        {
+            if (lines == null) return null;
+            decimal sum = 0;
+            var any = false;
+            foreach (var line in lines)
+            {
+                var value = Money(line[snake] ?? line[pascal]);
+                if (value == null) continue;
+                sum += value.Value;
+                any = true;
+            }
+            return any ? sum : null;
+        }
+
+        private static decimal? Money(JToken? token)
+        {
+            if (token == null || token.Type == JTokenType.Null || token.Type == JTokenType.Undefined)
+                return null;
+            try
+            {
+                return token.Type switch
+                {
+                    JTokenType.Integer or JTokenType.Float => token.Value<decimal>(),
+                    _ => decimal.TryParse(token.ToString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)
+                        ? parsed
+                        : null
+                };
+            }
+            catch (Exception)
+            {
+                return null;
             }
         }
 

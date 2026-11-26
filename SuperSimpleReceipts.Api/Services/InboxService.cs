@@ -5,15 +5,18 @@ namespace SuperSimpleReceipts.Api.Services
 {
     /// <summary>
     /// Inbox queue shared by the HTTP API and the MCP tools.
-    /// Remove only deletes the inbox row. It never calls KashFlow.
+    /// Remove deletes the inbox row and queues purchase_invoice.removed when a webhook URL is configured.
+    /// It never calls KashFlow.
     /// </summary>
     public class InboxService
     {
         private readonly AppDbContext _db;
+        private readonly IPurchaseInvoiceWebhook _webhook;
 
-        public InboxService(AppDbContext db)
+        public InboxService(AppDbContext db, IPurchaseInvoiceWebhook webhook)
         {
             _db = db;
+            _webhook = webhook;
         }
 
         public async Task<List<InboxItem>> ListAsync(CancellationToken cancellationToken = default)
@@ -38,6 +41,14 @@ namespace SuperSimpleReceipts.Api.Services
             _db.InboxItems.Remove(item);
             await _db.SaveChangesAsync(cancellationToken);
             Console.WriteLine("✅ API: Item deleted.");
+            try
+            {
+                _webhook.Publish(PurchaseInvoiceWebhookPayload.Removed(item, DateTime.UtcNow));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"⚠️ API: Webhook was not queued: {ex.Message}");
+            }
             return item;
         }
     }
