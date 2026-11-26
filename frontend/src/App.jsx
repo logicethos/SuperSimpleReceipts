@@ -16,6 +16,58 @@ import {
 const API_BASE = '/api/receipts';
 axios.defaults.timeout = 60000; // 60 seconds for AI tasks
 
+function valuesDiffer(left, right) {
+  return String(left ?? '') !== String(right ?? '');
+}
+
+function keepEdited(previous, baseline, next) {
+  return valuesDiffer(previous, baseline) ? previous : next;
+}
+
+// The inbox poll rebuilds this object every few seconds. Keep the previous
+// state when the extraction itself has not changed, so the open form is not reset.
+function mergeCachedExtractions(prev, cached) {
+  let changed = false;
+  const next = { ...prev };
+  for (const [id, data] of Object.entries(cached)) {
+    if (JSON.stringify(prev[id]) !== JSON.stringify(data)) {
+      next[id] = data;
+      changed = true;
+    }
+  }
+  return changed ? next : prev;
+}
+
+// Learned supplier and VAT mappings still replace untouched fields.
+// Amounts, date, reference, and description the reviewer changed stay put.
+function applyEditsOverServer(prev, baseline, data) {
+  if (!prev || !baseline || prev.inbox_id !== data.inbox_id || baseline.inbox_id !== data.inbox_id) {
+    return data;
+  }
+
+  const baseLine = baseline.line_items?.[0] || {};
+  const prevLine = prev.line_items?.[0] || {};
+  const nextLine = { ...(data.line_items?.[0] || {}) };
+  nextLine.unit_net = keepEdited(prevLine.unit_net, baseLine.unit_net, nextLine.unit_net);
+  nextLine.description = keepEdited(prevLine.description, baseLine.description, nextLine.description);
+  nextLine.nominal_code_id = keepEdited(prevLine.nominal_code_id, baseLine.nominal_code_id, nextLine.nominal_code_id);
+  nextLine.vat_rate_id = keepEdited(prevLine.vat_rate_id, baseLine.vat_rate_id, nextLine.vat_rate_id);
+
+  return {
+    ...data,
+    date: keepEdited(prev.date, baseline.date, data.date),
+    reference: keepEdited(prev.reference, baseline.reference, data.reference),
+    currency_code: keepEdited(prev.currency_code, baseline.currency_code, data.currency_code),
+    supplier_id: keepEdited(prev.supplier_id, baseline.supplier_id, data.supplier_id),
+    vat_total: keepEdited(prev.vat_total, baseline.vat_total, data.vat_total),
+    total: keepEdited(prev.total, baseline.total, data.total),
+    net_total: keepEdited(prev.net_total, baseline.net_total, data.net_total),
+    line_items: data.line_items?.length
+      ? [nextLine, ...data.line_items.slice(1)]
+      : prev.line_items,
+  };
+}
+
 function App() {
   const [emails, setEmails] = useState([]);
   const [metadata, setMetadata] = useState({ suppliers: [], nominals: [], vat_rates: [], currencies: [] });
@@ -75,6 +127,7 @@ function App() {
   const queueRef = useRef([]);
   const activeCountRef = useRef(0);
   const fileInputRef = useRef(null);
+  const formServerBaseline = useRef(null);
 
   const [gdriveConnected, setGdriveConnected] = useState(false);
   const [gdriveNeedsConfig, setGdriveNeedsConfig] = useState(false);
@@ -320,11 +373,18 @@ function App() {
             }
           }
 
-          setFormData(data);
+          if (!data.inbox_id) data.inbox_id = currentInvoice.id;
+          setFormData(prev => {
+            const merged = applyEditsOverServer(prev, formServerBaseline.current, data);
+            formServerBaseline.current = data;
+            return merged;
+          });
         } else {
+          formServerBaseline.current = null;
           setFormData(null);
         }
       } else {
+        formServerBaseline.current = null;
         setFormData(null);
       }
     };
@@ -442,7 +502,7 @@ function App() {
            };
         }
       });
-      setExtractionResults(prev => ({ ...prev, ...cachedResults }));
+      setExtractionResults(prev => mergeCachedExtractions(prev, cachedResults));
       
       res.data.forEach(invoice => {
         if (!cachedResults[invoice.id]) {
@@ -471,7 +531,7 @@ function App() {
            };
         }
       });
-      setExtractionResults(prev => ({ ...prev, ...cachedResults }));
+      setExtractionResults(prev => mergeCachedExtractions(prev, cachedResults));
 
       res.data.forEach(invoice => {
         if (!cachedResults[invoice.id]) {
