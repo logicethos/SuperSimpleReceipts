@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using SuperSimpleReceipts.Api.Middleware;
 using SuperSimpleReceipts.Api.Models;
 using SuperSimpleReceipts.Api.Services;
 
@@ -11,6 +12,11 @@ builder.Configuration.AddEnvironmentVariables();
 builder.Services.AddControllers().AddNewtonsoftJson();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+builder.Services.AddHttpClient("cursor-identity", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
+builder.Services.AddSingleton<CursorIdentityService>();
 
 // Dual DB: Postgres when DATABASE_URL / ConnectionStrings:Default is set; else local SQLite (preserved fallback).
 var postgres = FirstNonEmpty(
@@ -67,8 +73,19 @@ else
 
 builder.Services.AddCors(options =>
 {
+    // Same-origin SPA + Cursor Apps gate; no wildcard origins.
     options.AddPolicy("AllowAll",
-        policy => policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader());
+        policy => policy
+            .SetIsOriginAllowed(origin =>
+            {
+                if (string.IsNullOrEmpty(origin)) return false;
+                if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+                if (uri.Host is "localhost" or "127.0.0.1") return true;
+                return uri.Host.EndsWith(".cursor.app", StringComparison.OrdinalIgnoreCase)
+                    || uri.Host.EndsWith(".cursor.com", StringComparison.OrdinalIgnoreCase);
+            })
+            .AllowAnyMethod()
+            .AllowAnyHeader());
 });
 
 var app = builder.Build();
@@ -101,7 +118,8 @@ if (app.Environment.IsDevelopment())
 app.UseCors("AllowAll");
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.UseAuthorization();
+app.UseMiddleware<CursorIdentityMiddleware>();
+app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 app.MapControllers();
 app.MapFallbackToFile("index.html");
 

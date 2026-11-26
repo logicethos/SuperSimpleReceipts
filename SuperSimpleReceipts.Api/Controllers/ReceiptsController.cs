@@ -522,32 +522,29 @@ namespace SuperSimpleReceipts.Api.Controllers
         {
             Console.WriteLine("🤖 API: Fetching AI models...");
             var models = await _db.AiModels.ToListAsync();
-            
-            // Seed defaults if empty
+
+            // Seed defaults if empty. Never persist env secrets into the DB rows returned to clients.
             if (models.Count == 0)
             {
-                // Keys come from env / secrets — never hardcode. Seeded learning DB import carries real keys.
-                var geminiKey = Environment.GetEnvironmentVariable("GEMINI_API_KEY") ?? "";
-                var xaiKey = Environment.GetEnvironmentVariable("XAI_API_KEY") ?? "";
                 var defaults = new List<AiModelConfig> {
                     new AiModelConfig {
                         ProviderName = "Google",
                         ModelName = "gemini-3-flash-preview",
                         IsDefault = true,
                         HostUrl = "https://generativelanguage.googleapis.com",
-                        ApiKey = geminiKey
+                        ApiKey = ""
                     },
                     new AiModelConfig {
                         ProviderName = "Google",
                         ModelName = "gemini-3.1-pro-preview",
                         HostUrl = "https://generativelanguage.googleapis.com",
-                        ApiKey = geminiKey
+                        ApiKey = ""
                     },
                     new AiModelConfig {
                         ProviderName = "X.AI",
                         ModelName = "grok-4.3",
                         HostUrl = "https://api.x.ai",
-                        ApiKey = xaiKey,
+                        ApiKey = "",
                         UseReasoning = true
                     }
                 };
@@ -555,30 +552,96 @@ namespace SuperSimpleReceipts.Api.Controllers
                 await _db.SaveChangesAsync();
                 models.AddRange(defaults);
             }
-            
-            return Ok(models);
+
+            return Ok(models.Select(ToPublicModel));
+        }
+
+        public class AiModelWriteRequest
+        {
+            public int Id { get; set; }
+            public string? ProviderName { get; set; }
+            public string? ModelName { get; set; }
+            public string? HostUrl { get; set; }
+            public string? ApiKey { get; set; }
+            public bool IsDefault { get; set; }
+            public bool UseReasoning { get; set; }
         }
 
         [HttpPost("models")]
-        public async Task<IActionResult> UpsertModel([FromBody] AiModelConfig model)
+        public async Task<IActionResult> UpsertModel([FromBody] AiModelWriteRequest request)
         {
             try {
-                if (model.IsDefault)
+                var safeHost = AiHostAllowlist.ResolveSafeHost(request.HostUrl, request.ProviderName);
+                if (safeHost == null)
+                    return BadRequest(new { error = "Host URL is not allowlisted. Use a known AI provider host." });
+
+                if (request.IsDefault)
                 {
                     var others = await _db.AiModels.Where(m => m.IsDefault).ToListAsync();
-                    foreach(var o in others) o.IsDefault = false;
+                    foreach (var o in others) o.IsDefault = false;
                 }
 
-                if (model.Id > 0) {
-                    _db.AiModels.Update(model);
-                } else {
-                    _db.AiModels.Add(model);
+                AiModelConfig entity;
+                if (request.Id > 0)
+                {
+                    entity = await _db.AiModels.FindAsync(request.Id);
+                    if (entity == null)
+                        return NotFound(new { error = "Model not found." });
                 }
+                else
+                {
+                    entity = new AiModelConfig();
+                    _db.AiModels.Add(entity);
+                }
+
+                entity.ProviderName = request.ProviderName?.Trim() ?? "";
+                entity.ModelName = request.ModelName?.Trim() ?? "";
+                entity.HostUrl = safeHost;
+                entity.IsDefault = request.IsDefault;
+                entity.UseReasoning = request.UseReasoning;
+
+                // Only replace stored key when the client sends a new non-masked value.
+                // Prefer Apps secrets (GEMINI_API_KEY / XAI_API_KEY) at inference time.
+                var incomingKey = request.ApiKey?.Trim() ?? "";
+                if (!string.IsNullOrEmpty(incomingKey) && !incomingKey.Contains('•', StringComparison.Ordinal))
+                    entity.ApiKey = incomingKey;
+
                 await _db.SaveChangesAsync();
-                return Ok(model);
+                return Ok(ToPublicModel(entity));
             } catch (Exception e) {
                 return StatusCode(500, new { error = e.Message });
             }
+        }
+
+        private static object ToPublicModel(AiModelConfig m)
+        {
+            var envKey = ResolveEnvKeyForProvider(m.ProviderName);
+            var hasKey = !string.IsNullOrWhiteSpace(m.ApiKey) || !string.IsNullOrWhiteSpace(envKey);
+            return new
+            {
+                id = m.Id,
+                providerName = m.ProviderName,
+                modelName = m.ModelName,
+                hostUrl = m.HostUrl,
+                isDefault = m.IsDefault,
+                useReasoning = m.UseReasoning,
+                apiKeySet = hasKey,
+                // Never return raw apiKey — placeholder only for the edit form.
+                apiKey = "",
+            };
+        }
+
+        private static string? ResolveEnvKeyForProvider(string? providerName)
+        {
+            var p = providerName ?? "";
+            if (p.Contains("Google", StringComparison.OrdinalIgnoreCase)
+                || p.Contains("Gemini", StringComparison.OrdinalIgnoreCase))
+                return Environment.GetEnvironmentVariable("GEMINI_API_KEY");
+            if (p.Contains("X.AI", StringComparison.OrdinalIgnoreCase)
+                || p.Contains("XAI", StringComparison.OrdinalIgnoreCase)
+                || p.Contains("Grok", StringComparison.OrdinalIgnoreCase))
+                return Environment.GetEnvironmentVariable("XAI_API_KEY");
+            return null;
         }
 
         [HttpDelete("models/{id}")]

@@ -78,7 +78,8 @@ namespace SuperSimpleReceipts.Api.Controllers
             return Ok(new {
                 is_connected = usable,
                 needs_config = string.IsNullOrEmpty(creds.clientId) || string.IsNullOrEmpty(creds.clientSecret),
-                client_id = creds.clientId,
+                // Never echo OAuth client id/secret to the browser; env secrets preferred.
+                client_id_set = !string.IsNullOrEmpty(creds.clientId),
                 token_invalid = hasToken && !usable
             });
         }
@@ -90,16 +91,22 @@ namespace SuperSimpleReceipts.Api.Controllers
                 string clientId = (string)request.client_id;
                 string clientSecret = (string)request.client_secret;
 
-                var cId = await _db.AppConfigs.FindAsync("GoogleDrive_ClientId");
-                if (cId != null) cId.Value = clientId;
-                else _db.AppConfigs.Add(new AppConfig { Key = "GoogleDrive_ClientId", Value = clientId });
+                if (!string.IsNullOrWhiteSpace(clientId) && !clientId.Contains('•'))
+                {
+                    var cId = await _db.AppConfigs.FindAsync("GoogleDrive_ClientId");
+                    if (cId != null) cId.Value = clientId;
+                    else _db.AppConfigs.Add(new AppConfig { Key = "GoogleDrive_ClientId", Value = clientId });
+                }
 
-                var cSec = await _db.AppConfigs.FindAsync("GoogleDrive_ClientSecret");
-                if (cSec != null) cSec.Value = clientSecret;
-                else _db.AppConfigs.Add(new AppConfig { Key = "GoogleDrive_ClientSecret", Value = clientSecret });
+                if (!string.IsNullOrWhiteSpace(clientSecret) && !clientSecret.Contains('•'))
+                {
+                    var cSec = await _db.AppConfigs.FindAsync("GoogleDrive_ClientSecret");
+                    if (cSec != null) cSec.Value = clientSecret;
+                    else _db.AppConfigs.Add(new AppConfig { Key = "GoogleDrive_ClientSecret", Value = clientSecret });
+                }
 
                 await _db.SaveChangesAsync();
-                return Ok();
+                return Ok(new { ok = true });
             } catch (Exception e) {
                 return BadRequest(e.Message);
             }
@@ -120,6 +127,14 @@ namespace SuperSimpleReceipts.Api.Controllers
         [HttpPost("backfill")]
         public async Task<IActionResult> Backfill([FromBody] BackfillRequest request)
         {
+            // Local-only tool: never expose arbitrary filesystem reads in cloud.
+            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DATABASE_URL"))
+                || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CURSOR_APP_ID"))
+                || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("VERCEL")))
+            {
+                return StatusCode(403, new { error = "Backfill is disabled in cloud hosting." });
+            }
+
             var folder = request.SourceFolder;
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
             {
