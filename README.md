@@ -32,7 +32,7 @@ Same queue as `GET /api/receipts/inbox`, without the PDF bytes.
 }
 ```
 
-`has_extraction` is true when the row has stored extraction JSON. `instructions` is the submitter's note, or `null` when they did not send one. The review UI shows that note above **Approve & Post to KashFlow** and hides it when it is empty. The note is not included in the KashFlow receipt.
+`has_extraction` is true when the row has stored extraction JSON. `instructions` is the submitter's note, or `null` when they did not send one. The review UI shows that note in the header of the receipt form, in the space that used to hold the KashFlow logo, and hides it when it is empty. The note is not included in the KashFlow receipt.
 
 ### `submit_purchase_invoice`
 
