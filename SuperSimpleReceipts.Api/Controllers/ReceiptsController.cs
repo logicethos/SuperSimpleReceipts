@@ -614,7 +614,7 @@ namespace SuperSimpleReceipts.Api.Controllers
                     new PromptConfig { FieldKey = "vat_total", FieldLabel = "VAT Amount", Prompt = "Find the total VAT (tax) amount. Return as a number." },
                     new PromptConfig { FieldKey = "total", FieldLabel = "Grand Total", Prompt = "Find the grand total amount including tax. Return as a number." },
                     new PromptConfig { FieldKey = "currency_code", FieldLabel = "Currency", Prompt = "Find the 3-letter ISO currency code (e.g. GBP, USD, EUR). If there is more than one currency, use GBP values." },
-                    new PromptConfig { FieldKey = "exchange_rate", FieldLabel = "Exchange Rate", Prompt = "If the receipt is not in GBP, find the exchange rate if mentioned, otherwise return 1.0." },
+                    new PromptConfig { FieldKey = ExchangeRatePrompt.FieldKey, FieldLabel = "Exchange Rate", Prompt = ExchangeRatePrompt.Current },
                     new PromptConfig { FieldKey = "nominal_code_id", FieldLabel = "Nominal Category", Prompt = "Based on the items, which accounting category fits best from the provided list?" },
                     new PromptConfig { FieldKey = "purchase_range_start", FieldLabel = "Purchase Range Start", Prompt = "5000" },
                     new PromptConfig { FieldKey = "purchase_range_end", FieldLabel = "Purchase Range End", Prompt = "10000" }
@@ -623,6 +623,9 @@ namespace SuperSimpleReceipts.Api.Controllers
                 await _db.SaveChangesAsync();
                 prompts = defaults;
             }
+
+            await ExchangeRatePrompt.EnsureAsync(_db);
+            prompts = await _db.PromptConfigs.ToListAsync();
 
             return Ok(prompts.Select(p => new { field_key = p.FieldKey, field_label = p.FieldLabel, prompt = p.Prompt }));
         }
