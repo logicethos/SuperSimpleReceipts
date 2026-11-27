@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using KashFlow;
 using Lib = KashFlow;
+using Newtonsoft.Json.Linq;
 
 namespace SuperSimpleReceipts.Api.Services
 {
@@ -16,12 +18,14 @@ namespace SuperSimpleReceipts.Api.Services
     public sealed class KashFlowClient : IDisposable
     {
         private readonly Lib.KashFlowClient _client;
+        private readonly IReceiptExchangeRateSource _exchangeRates;
 
-        public KashFlowClient(string username, string password)
+        public KashFlowClient(string username, string password, IReceiptExchangeRateSource exchangeRates, HttpClient? kashFlowHttpClient = null)
         {
-            _client = new Lib.KashFlowClient(
-                username ?? throw new ArgumentNullException(nameof(username)),
-                password ?? throw new ArgumentNullException(nameof(password)));
+            if (username is null) throw new ArgumentNullException(nameof(username));
+            if (password is null) throw new ArgumentNullException(nameof(password));
+            _exchangeRates = exchangeRates ?? throw new ArgumentNullException(nameof(exchangeRates));
+            _client = new Lib.KashFlowClient(new KashFlowClientOptions(username, password), kashFlowHttpClient);
         }
 
         public async Task<List<dynamic>> GetSuppliersAsync(CancellationToken cancellationToken = default)
@@ -157,8 +161,19 @@ namespace SuperSimpleReceipts.Api.Services
 
             DateTime? receiptDate = null;
             string rawDate = ToString(receipt["date"] ?? receipt["Date"]);
-            if (DateTime.TryParse(rawDate, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var dt))
-                receiptDate = dt.Date;
+            var invoiceDate = ReceiptRateResolver.ReadInvoiceDate(rawDate);
+            if (invoiceDate is DateOnly day)
+                receiptDate = day.ToDateTime(TimeOnly.MinValue);
+
+            var currencyCode = ReceiptCurrency.NormalizeCode(ToString(receipt["currency_code"] ?? receipt["CurrencyCode"], "GBP"));
+            // Line Rate and VatAmount stay in the document currency. The library divides them by
+            // ExchangeRate (foreign units per £1) before the SOAP call.
+            var resolved = await ReceiptRateResolver.ResolveAsync(
+                currencyCode,
+                First(receipt, "exchange_rate", "ExchangeRate", "exchangeRate"),
+                invoiceDate,
+                _exchangeRates,
+                cancellationToken).ConfigureAwait(false);
 
             var payload = new Receipt2
             {
@@ -167,13 +182,15 @@ namespace SuperSimpleReceipts.Api.Services
                 ReceiptDate = receiptDate,
                 SupplierId = ToInt(receipt["supplier_id"] ?? receipt["SupplierId"] ?? receipt["SupplierID"]),
                 SupplierReference = ToString(receipt["reference"] ?? receipt["Reference"]),
-                CurrencyCode = ToString(receipt["currency_code"] ?? receipt["CurrencyCode"], "GBP"),
+                CurrencyCode = currencyCode,
+                ExchangeRate = resolved.ForeignPerGbp ?? 1m,
                 NetAmount = netTotal,
                 VATAmount = vatTotal,
                 Lines = lines,
             };
 
-            Console.WriteLine($"📡 KashFlow: Sending InsertReceipt2 (Net: {netTotal}, VAT: {vatTotal}, Currency: {payload.CurrencyCode})");
+            var rateText = resolved.ForeignPerGbp?.ToString(CultureInfo.InvariantCulture) ?? "1";
+            Console.WriteLine($"📡 KashFlow: Sending InsertReceipt2 (Net: {netTotal}, VAT: {vatTotal}, Currency: {payload.CurrencyCode}, ExchangeRate: {rateText} {resolved.Detail})");
 
             try
             {
@@ -190,6 +207,18 @@ namespace SuperSimpleReceipts.Api.Services
         }
 
         public void Dispose() => _client.Dispose();
+
+        private static object? First(dynamic receipt, params string[] keys)
+        {
+            foreach (var key in keys)
+            {
+                object? value = receipt[key];
+                if (value is JValue token && token.Type is JTokenType.Null or JTokenType.Undefined)
+                    continue;
+                if (value != null) return value;
+            }
+            return null;
+        }
 
         private static string ToString(object? value, string fallback = "")
             => value?.ToString() ?? fallback;

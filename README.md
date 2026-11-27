@@ -144,6 +144,25 @@ These are on the same `/mcp` endpoint.
 { "event": "webhook.test", "sent_at": "2026-11-26T01:03:00.000Z" }
 ```
 
+## Foreign-currency receipts
+
+KashFlow stores purchase-receipt line amounts in GBP. This API still sends line net and VAT in the **document currency**. For a non-GBP receipt it sets `ExchangeRate` to **foreign currency units per £1** (USD 1.3123 means £1 = $1.3123, and £ = foreign ÷ rate). The KashFlow library (`InsertReceipt2Async`) divides the lines. GBP receipts are sent with rate 1.
+
+The rate comes from the invoice when extraction or the reviewer supplied one (`exchange_rate` on the confirm payload). A value of 1 is the old "rate not printed" placeholder and is ignored. A value below 1 for a currency that is normally weaker than sterling (USD, EUR, and the same set the library uses) is read as £ per 1 foreign unit and inverted. When the invoice has no usable rate, the API looks up the European Central Bank reference rate for the invoice date and fails the post if that lookup fails. It does not invent a rate, and it does not call KashFlow until a rate is in hand.
+
+ECB rates are read from Frankfurter (`GET {BaseUrl}/v2/rate/GBP/{currency}?date=yyyy-MM-dd&providers={Provider}`).
+
+| Setting | Environment variable | Default |
+| --- | --- | --- |
+| `ExchangeRates:BaseUrl` | `ExchangeRates__BaseUrl` | `https://api.frankfurter.dev` |
+| `ExchangeRates:Provider` | `ExchangeRates__Provider` | `ECB` |
+
+ECB does not publish on weekends or TARGET holidays. Frankfurter returns the previous business day's rate, and that rate is used when it is on or before the invoice date and no more than 7 days earlier. An empty URL or provider, an unknown currency, or a rate outside that window rejects the post.
+
+The review form shows the rate for a non-GBP invoice. Leave it blank to use the ECB rate. The KashFlow library is a sibling project reference, not a NuGet package or a git submodule. Clone [KashflowConnector](https://github.com/logicethos/KashflowConnector) next to this repository (`../../KashflowConnector/src/KashflowDLL/KashflowDLL.csproj`). That checkout has to include [pull request 13](https://github.com/logicethos/KashflowConnector/pull/13) (branch `cursor/foreign-receipt-gbp-lines-1814`, or `main` after it merges). Pass `/p:KashFlowProject=` if the clone lives elsewhere. The older `../../KashFlowDLL/src/KashFlow/KashFlow.csproj` path is still accepted when it is the only checkout.
+
+Build and deploy this API against that library in one step. Merging pull request 13 without this change makes a foreign post fail (the library rejects a missing rate). Building this change against the library from before that pull request does not convert the lines, so the foreign amount would still be booked as sterling. The KashFlow MCP server is a separate deploy of the same library and does not post these receipts.
+
 ## Updating an existing database
 
 Startup adds `inbox_items.instructions` with `ALTER TABLE` when that column is missing, and creates `app_config` when that table is missing. It does not delete or rebuild `kashflow_learning.db`. Restart the API after updating the code. The UI is the React build in `SuperSimpleReceipts.Api/wwwroot`; rebuild `frontend` into that folder when serving the app from the API. A webhook URL saved with `set_webhook` is read on each delivery, so changing it does not require a restart.

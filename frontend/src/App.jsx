@@ -24,6 +24,14 @@ function keepEdited(previous, baseline, next) {
   return valuesDiffer(previous, baseline) ? previous : next;
 }
 
+// 1 and 0 are not a printed foreign-per-£1 rate. The old extractor used 1.0 when the invoice was silent.
+function statedExchangeRate(value) {
+  if (value === undefined || value === null || value === '') return '';
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0 || number === 1) return '';
+  return String(value);
+}
+
 // The inbox poll rebuilds this object every few seconds. Keep the previous
 // state when the extraction itself has not changed, so the open form is not reset.
 function mergeCachedExtractions(prev, cached) {
@@ -58,6 +66,7 @@ function applyEditsOverServer(prev, baseline, data) {
     date: keepEdited(prev.date, baseline.date, data.date),
     reference: keepEdited(prev.reference, baseline.reference, data.reference),
     currency_code: keepEdited(prev.currency_code, baseline.currency_code, data.currency_code),
+    exchange_rate: keepEdited(prev.exchange_rate, baseline.exchange_rate, data.exchange_rate),
     supplier_id: keepEdited(prev.supplier_id, baseline.supplier_id, data.supplier_id),
     vat_total: keepEdited(prev.vat_total, baseline.vat_total, data.vat_total),
     total: keepEdited(prev.total, baseline.total, data.total),
@@ -450,6 +459,8 @@ function App() {
       line_items: data.line_items ? data.line_items.map(li => ({ ...li })) : []
     };
 
+    formatted.exchange_rate = statedExchangeRate(formatted.exchange_rate);
+
     // Format top-level fields
     const fields = ['vat_total', 'total', 'net_total'];
     fields.forEach(f => {
@@ -828,10 +839,12 @@ function App() {
           supplier_name: formData.supplier_name,
           date: formData.date,
           reference: formData.reference,
-          currency_code: formData.currency_code || 'GBP',
+          currency_code: (formData.currency_code || 'GBP').toUpperCase(),
           vat_total: formData.vat_total,
           total: formData.total,
-          // exchange_rate removed to let KashFlow handle it
+          ...((formData.currency_code || 'GBP').toUpperCase() !== 'GBP' && statedExchangeRate(formData.exchange_rate)
+            ? { exchange_rate: statedExchangeRate(formData.exchange_rate) }
+            : {}),
           lines: formData.line_items.map(l => ({
             ...l,
             quantity: 1, // Always 1
@@ -1659,11 +1672,34 @@ function App() {
                                         className="w-full bg-white border border-amber-100 rounded-2xl pl-5 pr-12 py-4 text-lg font-bold text-slate-900 focus:ring-2 focus:ring-amber-400 outline-none appearance-none cursor-pointer shadow-sm"
                                       >
                                         <option value="GBP">GBP (£)</option>
+                                        {formData.currency_code && formData.currency_code !== 'GBP' && !metadata.currencies.some(c => c.code === formData.currency_code) && (
+                                          <option value={formData.currency_code}>{formData.currency_code}</option>
+                                        )}
                                         {metadata.currencies.filter(c => c.code !== 'GBP').map(c => <option key={c.id} value={c.code}>{c.code} ({c.name})</option>)}
                                       </select>
                                       <ChevronDown className="absolute right-5 top-5 text-amber-400 pointer-events-none" size={20} />
                                     </div>
                                   </div>
+
+                                  {(formData.currency_code || 'GBP').toUpperCase() !== 'GBP' && (
+                                    <div className="space-y-3">
+                                      <label className="text-xs font-black uppercase tracking-widest text-amber-700 block opacity-80">Exchange rate (per £1)</label>
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={formData.exchange_rate ?? ''}
+                                        placeholder="Blank uses the ECB rate for the invoice date"
+                                        onChange={(e) => {
+                                          const val = e.target.value.replace(/[^0-9.]/g, '');
+                                          setFormData({...formData, exchange_rate: val});
+                                        }}
+                                        className="w-full bg-white border border-amber-100 rounded-2xl px-5 py-4 text-lg font-bold text-slate-900 focus:ring-2 focus:ring-amber-400 outline-none shadow-sm"
+                                      />
+                                      <p className="text-xs font-semibold text-amber-800/80 leading-relaxed">
+                                        Units of this currency for £1. USD 1.3123 means £1 = $1.3123. A number below 1, such as 0.762, is read as £ per foreign unit.
+                                      </p>
+                                    </div>
+                                  )}
                               </div>
 
                               {/* RIGHT COLUMN: Summary Stacking */}
