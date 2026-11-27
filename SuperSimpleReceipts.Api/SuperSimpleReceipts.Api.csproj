@@ -23,8 +23,22 @@
     <PackageReference Include="Swashbuckle.AspNetCore" Version="10.1.7" />
   </ItemGroup>
 
-  <ItemGroup>
-    <ProjectReference Include="..\..\KashFlowDLL\src\KashFlow\KashFlow.csproj" />
+  <PropertyGroup>
+    <!-- Sibling checkout of logicethos/KashflowConnector. The library is not a NuGet package or a submodule.
+         The checkout must include https://github.com/logicethos/KashflowConnector/pull/13 (or main after that merges):
+         InsertReceipt2Async rejects a foreign receipt that has no ExchangeRate and converts line amounts itself.
+         Override with /p:KashFlowProject=path\to\KashflowDLL.csproj when the clone lives somewhere else. -->
+    <KashFlowProject Condition="'$(KashFlowProject)' == '' AND Exists('$(MSBuildThisFileDirectory)..\..\KashflowConnector\src\KashflowDLL\KashflowDLL.csproj')">$(MSBuildThisFileDirectory)..\..\KashflowConnector\src\KashflowDLL\KashflowDLL.csproj</KashFlowProject>
+    <KashFlowProject Condition="'$(KashFlowProject)' == '' AND Exists('$(MSBuildThisFileDirectory)..\..\KashFlowDLL\src\KashflowDLL\KashflowDLL.csproj')">$(MSBuildThisFileDirectory)..\..\KashFlowDLL\src\KashflowDLL\KashflowDLL.csproj</KashFlowProject>
+    <KashFlowProject Condition="'$(KashFlowProject)' == '' AND Exists('$(MSBuildThisFileDirectory)..\..\KashFlowDLL\src\KashFlow\KashFlow.csproj')">$(MSBuildThisFileDirectory)..\..\KashFlowDLL\src\KashFlow\KashFlow.csproj</KashFlowProject>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(KashFlowProject)' != ''">
+    <ProjectReference Include="$(KashFlowProject)" />
   </ItemGroup>
+
+  <Target Name="RequireKashFlowLibrary" BeforeTargets="ResolveProjectReferences">
+    <Error Condition="'$(KashFlowProject)' == ''" Text="KashFlow library project was not found. Clone https://github.com/logicethos/KashflowConnector next to this repository (expected ../../KashflowConnector/src/KashflowDLL/KashflowDLL.csproj). The checkout must include pull request 13 (branch cursor/foreign-receipt-gbp-lines-1814) or a later main that contains it. Pass /p:KashFlowProject= to point at a different csproj." />
+  </Target>
 
 </Project>

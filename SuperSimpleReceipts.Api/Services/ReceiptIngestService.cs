@@ -139,6 +139,7 @@ namespace SuperSimpleReceipts.Api.Services
 
         private async Task<string> GetPromptInstructions()
         {
+            await ExchangeRatePrompt.EnsureAsync(_db);
             var prompts = await _db.PromptConfigs.ToListAsync();
             var sb = new System.Text.StringBuilder("Analyze this invoice and extract details into JSON:\n");
             foreach (var p in prompts) sb.AppendLine($"- {p.FieldKey}: {p.Prompt}");

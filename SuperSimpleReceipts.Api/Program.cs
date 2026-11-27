@@ -5,6 +5,7 @@ using SuperSimpleReceipts.Api.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Http;
 using ModelContextProtocol.AspNetCore;
 using System.IO;
 
@@ -27,10 +28,22 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite($"Data Source={dbPath}"));
 
 // Custom Services
+builder.Services.AddHttpClient(FrankfurterExchangeRateSource.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(15);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("SuperSimpleReceipts/1.0");
+    client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+});
+builder.Services.AddScoped<IReceiptExchangeRateSource>(sp =>
+    new FrankfurterExchangeRateSource(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient(FrankfurterExchangeRateSource.HttpClientName),
+        builder.Configuration["ExchangeRates:BaseUrl"],
+        builder.Configuration["ExchangeRates:Provider"]));
 builder.Services.AddScoped<KashFlowClient>(sp =>
     new KashFlowClient(
         builder.Configuration["KASHFLOW_USERNAME"] ?? "",
-        builder.Configuration["KASHFLOW_PASSWORD"] ?? ""
+        builder.Configuration["KASHFLOW_PASSWORD"] ?? "",
+        sp.GetRequiredService<IReceiptExchangeRateSource>()
     ));
 builder.Services.AddScoped<AiProcessor>();
 builder.Services.AddScoped<GoogleDriveService>();
