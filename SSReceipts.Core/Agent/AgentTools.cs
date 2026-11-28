@@ -11,7 +11,9 @@ public sealed record AgentMutation(
     decimal? Net = null,
     decimal? Vat = null,
     decimal? Total = null,
-    CustomerRuleDraft? Rule = null);
+    CustomerRuleDraft? Rule = null,
+    string? Before = null,
+    string? After = null);
 
 public interface IAgentToolHost
 {
@@ -19,6 +21,9 @@ public interface IAgentToolHost
     Task<string> ListReceiptsAsync(CancellationToken cancellationToken = default);
     Task<string> GetReceiptAsync(string id, CancellationToken cancellationToken = default);
     Task<string> ListRulesAsync(CancellationToken cancellationToken = default);
+    Task<string> SearchRulesAsync(string query, CancellationToken cancellationToken = default);
+    Task<string> GetRuleAsync(string ruleKey, CancellationToken cancellationToken = default);
+    Task<AgentMutation> ProposeRuleChangeAsync(RuleChangeRequest request, CancellationToken cancellationToken = default);
     Task<string> ExecuteAsync(AgentMutation mutation, CancellationToken cancellationToken = default);
 }
 
@@ -56,9 +61,43 @@ public sealed class AgentToolHost : IAgentToolHost
     {
         var rules = await _rules.GetEffectiveAsync(CustomerId, includeDisabled: true, cancellationToken).ConfigureAwait(false);
         if (rules.Count == 0) return "No rules.";
-        return string.Join("\n", rules.Select(rule =>
-            $"{rule.RuleKey} | {rule.Category} | {(rule.Enabled ? rule.Layer : "disabled")} | v{rule.DefaultVersion?.ToString() ?? "-"} | {rule.Source ?? "default"}"));
+        return string.Join("\n", rules.Select(FormatRule));
     }
+
+    public async Task<string> SearchRulesAsync(string query, CancellationToken cancellationToken = default)
+    {
+        var rules = await _rules.GetEffectiveAsync(CustomerId, includeDisabled: true, cancellationToken).ConfigureAwait(false);
+        var needle = query.Trim();
+        var hits = rules.Where(rule =>
+            rule.RuleKey.Contains(needle, StringComparison.OrdinalIgnoreCase)
+            || rule.Category.Contains(needle, StringComparison.OrdinalIgnoreCase)
+            || (rule.DefinitionJson?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
+        if (hits.Count == 0) return "No rules matched.";
+        return string.Join("\n", hits.Select(FormatRule));
+    }
+
+    public async Task<string> GetRuleAsync(string ruleKey, CancellationToken cancellationToken = default)
+    {
+        var key = ruleKey.Trim();
+        var rules = await _rules.GetEffectiveAsync(CustomerId, includeDisabled: true, cancellationToken).ConfigureAwait(false);
+        var rule = rules.FirstOrDefault(item => item.RuleKey == key);
+        var history = await _rules.GetHistoryAsync(CustomerId, key, cancellationToken).ConfigureAwait(false);
+        var read = RuleProjection.Read(rule?.DefinitionJson, rule?.Layer == "default" ? "default" : "extend");
+        var body = rule is null
+            ? $"{key} is not in the current book."
+            : RuleProjection.Format(key, read.Module, read.Mode, rule.Enabled, read.MatchPattern, read.KashFlowCode, read.Supplier, read.VatRate);
+        var lines = history.Count == 0
+            ? "history: none"
+            : "history:\n" + string.Join("\n", history.Select(item =>
+                $"v{item.Version} {item.Source} {item.OverlayMode ?? "-"} {(item.Deleted ? "deleted" : item.Disabled ? "disabled" : "enabled")} {item.CreatedAt:yyyy-MM-dd HH:mm} {item.Note}"));
+        return body + "\n" + lines;
+    }
+
+    public Task<AgentMutation> ProposeRuleChangeAsync(RuleChangeRequest request, CancellationToken cancellationToken = default)
+        => RuleChangeProposal.BuildAsync(_rules, CustomerId, request, cancellationToken);
+
+    private static string FormatRule(EffectiveRule rule)
+        => $"{rule.RuleKey} | {rule.Category} | {(rule.Enabled ? rule.Layer : "disabled")} | v{rule.DefaultVersion?.ToString() ?? "-"} | {rule.Source ?? "default"}";
 
     public async Task<string> ExecuteAsync(AgentMutation mutation, CancellationToken cancellationToken = default)
     {
@@ -91,7 +130,7 @@ public sealed class AgentToolHost : IAgentToolHost
             case "reset_customer_rule":
             {
                 var key = mutation.Rule?.RuleKey ?? mutation.Detail;
-                await _rules.ResetToDefaultAsync(CustomerId, key, cancellationToken).ConfigureAwait(false);
+                await _rules.ResetToDefaultAsync(CustomerId, key, mutation.Rule?.Source ?? "user", cancellationToken).ConfigureAwait(false);
                 return $"Reset {key} to the shipped default.";
             }
             default:

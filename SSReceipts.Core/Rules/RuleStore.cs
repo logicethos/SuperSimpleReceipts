@@ -23,7 +23,18 @@ public sealed record CustomerRuleDraft(
     bool Disabled,
     string Source,
     string? Note,
-    string? OverlayMode = null);
+    string? OverlayMode = null,
+    bool Deleted = false);
+
+public sealed record RuleVersionInfo(
+    int Version,
+    string? OverlayMode,
+    bool Disabled,
+    bool Deleted,
+    string Source,
+    string? Note,
+    DateTimeOffset CreatedAt,
+    string? DefinitionJson);
 
 public interface IRuleProvider
 {
@@ -34,6 +45,9 @@ public interface IRuleStore : IRuleProvider
 {
     Task SaveCustomerRuleAsync(CustomerRuleDraft draft, CancellationToken cancellationToken = default);
     Task ResetToDefaultAsync(string customerId, string ruleKey, CancellationToken cancellationToken = default);
+    Task ResetToDefaultAsync(string customerId, string ruleKey, string source, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<RuleVersionInfo>> GetHistoryAsync(string customerId, string ruleKey, CancellationToken cancellationToken = default);
+    Task<bool> HasShippedDefaultAsync(string ruleKey, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -54,11 +68,13 @@ public sealed class RuleStore : IRuleStore
         customerId = RequireCustomer(customerId);
         await using var db = _database.CreateContext();
         var defaults = await db.DefaultRules.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
-        var overlays = await db.CustomerRules.AsNoTracking()
+        var versions = await db.CustomerRuleVersions.AsNoTracking()
             .Where(row => row.CustomerId == customerId)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
-        var overlayByKey = overlays.ToDictionary(row => row.RuleKey, StringComparer.Ordinal);
+        var overlayByKey = versions
+            .GroupBy(row => row.RuleKey, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.OrderByDescending(row => row.Version).First(), StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var results = new List<EffectiveRule>();
 
@@ -66,12 +82,14 @@ public sealed class RuleStore : IRuleStore
         {
             seen.Add(rule.RuleKey);
             overlayByKey.TryGetValue(rule.RuleKey, out var overlay);
-            results.Add(Merge(rule, overlay, includeDisabled));
+            if (overlay is { Deleted: true }) continue;
+            results.Add(Merge(rule, overlay));
         }
 
-        foreach (var overlay in overlays.OrderBy(row => row.RuleKey, StringComparer.Ordinal))
+        foreach (var overlay in overlayByKey.Values.OrderBy(row => row.RuleKey, StringComparer.Ordinal))
         {
             if (seen.Contains(overlay.RuleKey)) continue;
+            if (overlay.Deleted || IsUseDefault(overlay)) continue;
             if (overlay.Disabled && !includeDisabled) continue;
             if (!overlay.Disabled && string.IsNullOrWhiteSpace(overlay.DefinitionJson)) continue;
             results.Add(new EffectiveRule(
@@ -83,7 +101,7 @@ public sealed class RuleStore : IRuleStore
                 !overlay.Disabled,
                 overlay.Source,
                 overlay.Note,
-                overlay.UpdatedAt));
+                overlay.CreatedAt));
         }
 
         return includeDisabled ? results : results.Where(rule => rule.Enabled).ToList();
@@ -97,7 +115,8 @@ public sealed class RuleStore : IRuleStore
             throw new ArgumentException("A category is required.", nameof(draft));
         if (draft.Source is not ("agent" or "user" or "import"))
             throw new ArgumentException("Source must be agent, user, or import.", nameof(draft));
-        if (!draft.Disabled && string.IsNullOrWhiteSpace(draft.DefinitionJson))
+        var cleared = draft.Deleted || string.Equals(draft.OverlayMode, "default", StringComparison.OrdinalIgnoreCase);
+        if (!draft.Disabled && !cleared && string.IsNullOrWhiteSpace(draft.DefinitionJson))
             throw new ArgumentException("A customer rule needs a JSON definition, unless it only disables a default.", nameof(draft));
         if (draft.DefinitionJson is { Length: > 2_000_000 })
             throw new ArgumentException("The rule definition is too long.", nameof(draft));
@@ -112,59 +131,90 @@ public sealed class RuleStore : IRuleStore
         if (note is { Length: > 500 }) throw new ArgumentException("The note is too long.", nameof(draft));
 
         await using var db = _database.CreateContext();
-        var now = DateTimeOffset.UtcNow;
-        var row = await db.CustomerRules.FindAsync(new object[] { customerId, ruleKey }, cancellationToken).ConfigureAwait(false);
-        if (row is null)
-        {
-            db.CustomerRules.Add(new CustomerRuleRow
-            {
-                CustomerId = customerId,
-                RuleKey = ruleKey,
-                Category = draft.Category.Trim(),
-                DefinitionJson = draft.DefinitionJson,
-                Disabled = draft.Disabled,
-                Source = draft.Source,
-                OverlayMode = draft.OverlayMode,
-                Note = note,
-                CreatedAt = now,
-                UpdatedAt = now
-            });
-        }
-        else
-        {
-            row.Category = draft.Category.Trim();
-            row.DefinitionJson = draft.DefinitionJson;
-            row.Disabled = draft.Disabled;
-            row.Source = draft.Source;
-            row.OverlayMode = draft.OverlayMode;
-            row.Note = note;
-            row.UpdatedAt = now;
-        }
+        var hasDefault = await db.DefaultRules.AsNoTracking().AnyAsync(row => row.RuleKey == ruleKey, cancellationToken).ConfigureAwait(false);
+        var problems = RuleEditorValidator.ValidateDraft(draft, hasDefault);
+        if (problems.Count > 0)
+            throw new ArgumentException(string.Join(" ", problems), nameof(draft));
 
+        var now = DateTimeOffset.UtcNow;
+        var max = await db.CustomerRuleVersions
+            .Where(row => row.CustomerId == customerId && row.RuleKey == ruleKey)
+            .MaxAsync(row => (int?)row.Version, cancellationToken)
+            .ConfigureAwait(false) ?? 0;
+        db.CustomerRuleVersions.Add(new CustomerRuleVersionRow
+        {
+            CustomerId = customerId,
+            RuleKey = ruleKey,
+            Version = max + 1,
+            Category = draft.Category.Trim(),
+            DefinitionJson = draft.DefinitionJson,
+            Disabled = draft.Disabled,
+            Deleted = draft.Deleted,
+            Source = draft.Source,
+            OverlayMode = draft.OverlayMode,
+            Note = note,
+            CreatedAt = now
+        });
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task ResetToDefaultAsync(string customerId, string ruleKey, CancellationToken cancellationToken = default)
+    public Task ResetToDefaultAsync(string customerId, string ruleKey, CancellationToken cancellationToken = default)
+        => ResetToDefaultAsync(customerId, ruleKey, "user", cancellationToken);
+
+    public async Task ResetToDefaultAsync(string customerId, string ruleKey, string source, CancellationToken cancellationToken = default)
+    {
+        customerId = RequireCustomer(customerId);
+        ruleKey = RequireKey(ruleKey);
+        string category;
+        await using (var db = _database.CreateContext())
+        {
+            var shipped = await db.DefaultRules.AsNoTracking().FirstOrDefaultAsync(row => row.RuleKey == ruleKey, cancellationToken).ConfigureAwait(false);
+            if (shipped is null) return;
+            category = shipped.Category;
+        }
+        await SaveCustomerRuleAsync(new CustomerRuleDraft(customerId, ruleKey, category, null, false, source, "Use shipped default.", "default"), cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<RuleVersionInfo>> GetHistoryAsync(string customerId, string ruleKey, CancellationToken cancellationToken = default)
     {
         customerId = RequireCustomer(customerId);
         ruleKey = RequireKey(ruleKey);
         await using var db = _database.CreateContext();
-        var row = await db.CustomerRules.FindAsync(new object[] { customerId, ruleKey }, cancellationToken).ConfigureAwait(false);
-        if (row is null) return;
-        db.CustomerRules.Remove(row);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        var rows = await db.CustomerRuleVersions.AsNoTracking()
+            .Where(row => row.CustomerId == customerId && row.RuleKey == ruleKey)
+            .OrderByDescending(row => row.Version)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return rows.Select(row => new RuleVersionInfo(row.Version, row.OverlayMode, row.Disabled, row.Deleted, row.Source, row.Note, row.CreatedAt, row.DefinitionJson)).ToList();
     }
 
-    private static EffectiveRule Merge(DefaultRuleRow rule, CustomerRuleRow? overlay, bool includeDisabled)
+    public async Task<bool> HasShippedDefaultAsync(string ruleKey, CancellationToken cancellationToken = default)
     {
-        if (overlay is null || (overlay.Disabled == false && string.IsNullOrWhiteSpace(overlay.DefinitionJson) && overlay.Note is null))
+        ruleKey = RequireKey(ruleKey);
+        await using var db = _database.CreateContext();
+        return await db.DefaultRules.AsNoTracking().AnyAsync(row => row.RuleKey == ruleKey, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool IsUseDefault(CustomerRuleVersionRow overlay)
+        => !overlay.Disabled && !overlay.Deleted
+           && string.Equals(overlay.OverlayMode, "default", StringComparison.OrdinalIgnoreCase)
+           && string.IsNullOrWhiteSpace(overlay.DefinitionJson);
+
+    private static EffectiveRule Merge(DefaultRuleRow rule, CustomerRuleVersionRow? overlay)
+    {
+        if (overlay is null || IsUseDefault(overlay))
         {
             return new EffectiveRule(rule.RuleKey, rule.Category, rule.DefinitionJson, rule.Version, "default", true, null, null, rule.SeededAt);
         }
 
+        if (overlay.Deleted)
+        {
+            return new EffectiveRule(rule.RuleKey, rule.Category, rule.DefinitionJson, rule.Version, "customer", false, overlay.Source, overlay.Note, overlay.CreatedAt);
+        }
+
         if (overlay.Disabled)
         {
-            return new EffectiveRule(rule.RuleKey, rule.Category, rule.DefinitionJson, rule.Version, "customer", false, overlay.Source, overlay.Note, overlay.UpdatedAt);
+            return new EffectiveRule(rule.RuleKey, rule.Category, rule.DefinitionJson, rule.Version, "customer", false, overlay.Source, overlay.Note, overlay.CreatedAt);
         }
 
         return new EffectiveRule(
@@ -176,7 +226,7 @@ public sealed class RuleStore : IRuleStore
             true,
             overlay.Source,
             overlay.Note,
-            overlay.UpdatedAt);
+            overlay.CreatedAt);
     }
 
     public static string RequireCustomer(string? customerId)

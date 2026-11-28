@@ -10,6 +10,7 @@ public sealed class SsReceiptsDbContext : DbContext
 
     public DbSet<DefaultRuleRow> DefaultRules => Set<DefaultRuleRow>();
     public DbSet<CustomerRuleRow> CustomerRules => Set<CustomerRuleRow>();
+    public DbSet<CustomerRuleVersionRow> CustomerRuleVersions => Set<CustomerRuleVersionRow>();
     public DbSet<BankFeedRow> BankFeeds => Set<BankFeedRow>();
     public DbSet<BankTransactionRow> BankTransactions => Set<BankTransactionRow>();
 
@@ -41,6 +42,25 @@ public sealed class SsReceiptsDbContext : DbContext
             entity.Property(row => row.CreatedAt).HasColumnName("created_at");
             entity.Property(row => row.UpdatedAt).HasColumnName("updated_at");
             entity.HasIndex(row => row.CustomerId);
+        });
+
+        modelBuilder.Entity<CustomerRuleVersionRow>(entity =>
+        {
+            entity.ToTable("customer_rule_versions");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasColumnName("id").ValueGeneratedOnAdd();
+            entity.Property(row => row.CustomerId).HasColumnName("customer_id");
+            entity.Property(row => row.RuleKey).HasColumnName("rule_key");
+            entity.Property(row => row.Version).HasColumnName("version");
+            entity.Property(row => row.Category).HasColumnName("category");
+            entity.Property(row => row.DefinitionJson).HasColumnName("definition_json");
+            entity.Property(row => row.Disabled).HasColumnName("disabled");
+            entity.Property(row => row.Deleted).HasColumnName("deleted");
+            entity.Property(row => row.Source).HasColumnName("source");
+            entity.Property(row => row.OverlayMode).HasColumnName("overlay_mode");
+            entity.Property(row => row.Note).HasColumnName("note");
+            entity.Property(row => row.CreatedAt).HasColumnName("created_at");
+            entity.HasIndex(row => new { row.CustomerId, row.RuleKey, row.Version }).IsUnique();
         });
 
         modelBuilder.Entity<BankFeedRow>(entity =>

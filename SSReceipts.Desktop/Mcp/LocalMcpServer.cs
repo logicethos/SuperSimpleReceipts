@@ -15,7 +15,7 @@ public sealed class LocalMcpServer : IAsyncDisposable
     private static readonly HashSet<string> Mutations = new(StringComparer.Ordinal)
     {
         "delete_inbox_item", "submit_to_kashflow", "accept_match", "reject_match",
-        "edit_totals", "save_customer_rule", "reset_customer_rule"
+        "edit_totals", "save_customer_rule", "reset_customer_rule", "propose_rule_change"
     };
 
     private readonly IAgentToolHost _tools;
@@ -122,6 +122,9 @@ public sealed class LocalMcpServer : IAsyncDisposable
             Tool("list_receipts", "List inbox receipts through the app. Does not open the database.", """{"type":"object","properties":{}}"""),
             Tool("get_receipt", "Read one inbox receipt by id.", """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""),
             Tool("list_effective_rules", "List effective reconciliation rules for the current customer.", """{"type":"object","properties":{}}"""),
+            Tool("search_rules", "Search the merged rule book by key, category, or definition text. Does not write.", """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"""),
+            Tool("get_rule", "Read one merged rule and its customer version history. Does not write.", """{"type":"object","properties":{"ruleKey":{"type":"string"}},"required":["ruleKey"]}"""),
+            Tool("propose_rule_change", "Propose add, edit, disable, or delete. Nothing is written until the user clicks Approve. Approve stores a new customer version and does not change shipped defaults.", """{"type":"object","properties":{"action":{"type":"string"},"ruleKey":{"type":"string"},"category":{"type":"string"},"module":{"type":"string"},"matchPattern":{"type":"string"},"kashFlowCode":{"type":"string"},"supplier":{"type":"string"},"vatRate":{"type":"string"},"mode":{"type":"string"},"description":{"type":"string"},"note":{"type":"string"}},"required":["action","ruleKey"]}"""),
             Tool("delete_inbox_item", "Remove an inbox receipt. Waits for Approve. Does not call KashFlow.", """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""),
             Tool("submit_to_kashflow", "Post a receipt through the app confirm API. Waits for Approve.", """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""),
             Tool("accept_match", "Remember the supplier match. Waits for Approve.", """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""),
@@ -143,12 +146,35 @@ public sealed class LocalMcpServer : IAsyncDisposable
                 "list_receipts" => await _tools.ListReceiptsAsync().ConfigureAwait(false),
                 "get_receipt" => await _tools.GetReceiptAsync(Arg(arguments, "id") ?? "", default).ConfigureAwait(false),
                 "list_effective_rules" => await _tools.ListRulesAsync().ConfigureAwait(false),
+                "search_rules" => await _tools.SearchRulesAsync(Arg(arguments, "query") ?? "", default).ConfigureAwait(false),
+                "get_rule" => await _tools.GetRuleAsync(Arg(arguments, "ruleKey") ?? "", default).ConfigureAwait(false),
                 _ => throw new InvalidOperationException($"Unknown tool {name}.")
             };
             return Content(text, false);
         }
 
-        var mutation = Build(name, arguments);
+        AgentMutation mutation;
+        try
+        {
+            mutation = name == "propose_rule_change"
+                ? await _tools.ProposeRuleChangeAsync(new RuleChangeRequest(
+                    Arg(arguments, "action") ?? "",
+                    Arg(arguments, "ruleKey") ?? "",
+                    Arg(arguments, "category"),
+                    Arg(arguments, "module"),
+                    Arg(arguments, "matchPattern"),
+                    Arg(arguments, "kashFlowCode"),
+                    Arg(arguments, "supplier"),
+                    Arg(arguments, "vatRate"),
+                    Arg(arguments, "mode"),
+                    Arg(arguments, "description"),
+                    Arg(arguments, "note")), default).ConfigureAwait(false)
+                : Build(name, arguments);
+        }
+        catch (ArgumentException ex)
+        {
+            return Content(ex.Message, true);
+        }
         var approved = await _approvals.RequestAsync(new PendingApproval
         {
             CallId = Guid.NewGuid().ToString("n"),

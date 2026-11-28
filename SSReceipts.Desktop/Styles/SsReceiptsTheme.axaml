@@ -96,6 +96,13 @@
     <Setter Property="CornerRadius" Value="28" />
     <Setter Property="Padding" Value="20" />
   </Style>
+  <Style Selector="Border.proposal">
+    <Setter Property="Background" Value="#FFFBEB" />
+    <Setter Property="BorderBrush" Value="#FBBF24" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Padding" Value="10" />
+  </Style>
   <Style Selector="Border.approval">
     <Setter Property="Background" Value="#FFFBEB" />
     <Setter Property="BorderBrush" Value="#FBBF24" />

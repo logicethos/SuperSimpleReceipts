@@ -48,6 +48,13 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OpenRules(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel model) return;
+        var dialog = new RulesEditorWindow(model.Services);
+        await dialog.ShowDialog(this);
+    }
+
     private async void OpenSignIn(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel model) return;

@@ -61,12 +61,52 @@ public sealed class StubAgentClient : IAgentClient
         }
 
         string reply;
-        if (lower.Contains("rule"))
+        if (lower.StartsWith("propose "))
+        {
+            RuleChangeRequest? request = TryParseProposal(text);
+            if (request is null)
+            {
+                yield return new AgentEvent(AgentEventKind.Error, "Say propose edit <rule> vat <rate>, propose disable <rule>, propose delete <rule>, or propose add <rule> <module>.");
+                yield break;
+            }
+            AgentMutation? proposal = null;
+            string? proposalError = null;
+            try
+            {
+                proposal = await _tools.ProposeRuleChangeAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ArgumentException ex)
+            {
+                proposalError = ex.Message;
+            }
+            if (proposalError is not null || proposal is null)
+            {
+                yield return new AgentEvent(AgentEventKind.Error, proposalError ?? "The proposal was not created.");
+                yield break;
+            }
+            yield return new AgentEvent(AgentEventKind.Status, $"Waiting for approval: {proposal.Title}");
+            var approved = await _approvals.RequestAsync(new PendingApproval
+            {
+                CallId = Guid.NewGuid().ToString("n"),
+                Mutation = proposal
+            }, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var result = approved
+                ? await _tools.ExecuteAsync(proposal, cancellationToken).ConfigureAwait(false)
+                : "Rejected. Nothing was written.";
+            await foreach (var piece in Stream(result, cancellationToken).ConfigureAwait(false))
+                yield return piece;
+            yield return new AgentEvent(AgentEventKind.Settled, approved ? "done" : "denied");
+            yield break;
+        }
+
+        if (lower.StartsWith("rule "))
+            reply = await _tools.GetRuleAsync(text[5..].Trim(), cancellationToken).ConfigureAwait(false);
+        else if (lower.Contains("rule"))
             reply = await _tools.ListRulesAsync(cancellationToken).ConfigureAwait(false);
         else if (lower.Contains("inbox") || lower.Contains("receipt") || lower.Contains("list"))
             reply = await _tools.ListReceiptsAsync(cancellationToken).ConfigureAwait(false);
         else
-            reply = "Stub assistant. I can list receipts, list rules, and I will ask before I delete, submit, accept, reject, edit totals, save a customer rule, or reset a rule. Sign in with a Cursor API key to use the SDK bridge.";
+            reply = "Stub assistant. I can list receipts and rules. Ask 'rule <key>' for one rule and its history. 'propose edit', 'propose disable', 'propose delete', and 'propose add' wait for Approve and write a new customer version only. Sign in with a Cursor API key to use the SDK bridge.";
 
         await foreach (var piece in Stream(reply, cancellationToken).ConfigureAwait(false))
             yield return piece;
@@ -141,6 +181,21 @@ public sealed class StubAgentClient : IAgentClient
             return true;
         }
         return false;
+    }
+
+    private static RuleChangeRequest? TryParseProposal(string text)
+    {
+        var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 3 || !parts[0].Equals("propose", StringComparison.OrdinalIgnoreCase)) return null;
+        var action = parts[1].ToLowerInvariant();
+        var key = parts[2];
+        if (action == "edit" && parts.Length >= 5 && parts[3].Equals("vat", StringComparison.OrdinalIgnoreCase))
+            return new RuleChangeRequest(action, key, VatRate: parts[4]);
+        if (action is "disable" or "delete")
+            return new RuleChangeRequest(action, key);
+        if (action == "add" && parts.Length >= 4)
+            return new RuleChangeRequest(action, key, Module: parts[3], Category: key.Split('.')[0]);
+        return null;
     }
 
     private async IAsyncEnumerable<AgentEvent> Stream(string text, [EnumeratorCancellation] CancellationToken cancellationToken)

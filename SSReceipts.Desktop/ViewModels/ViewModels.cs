@@ -17,6 +17,10 @@ public partial class ChatLine : ObservableObject
     [ObservableProperty] private string _text = "";
     public bool IsApproval { get; init; }
     public string CallId { get; init; } = "";
+    public string Before { get; init; } = "";
+    public string After { get; init; } = "";
+    public bool IsDiff => Before.Length > 0 || After.Length > 0;
+    public string DenyLabel { get; init; } = "Deny";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowActions))]
     private string _state = "";
@@ -98,6 +102,9 @@ public partial class AssistantViewModel : ObservableObject
                 IsApproval = true,
                 CallId = approval.CallId,
                 State = "Pending",
+                Before = approval.Mutation.Before ?? "",
+                After = approval.Mutation.After ?? "",
+                DenyLabel = string.IsNullOrEmpty(approval.Mutation.Before) && string.IsNullOrEmpty(approval.Mutation.After) ? "Deny" : "Reject",
                 Text = approval.Mutation.Title + "\n" + approval.Mutation.Detail
             };
             line.ApproveCommand = new RelayCommand(() => Resolve(line, true));
@@ -443,6 +450,7 @@ public partial class MainWindowViewModel : ObservableObject
         Tabs.Add(MakeTab("assistant", "Assistant", false));
         Tabs.Add(MakeTab("receipts", "Receipts", false));
         Tabs.Add(MakeTab("reconcile", "To Reconcile", false));
+        Tabs.Add(MakeTab("settings", "Settings", false));
         Tabs.Add(MakeTab("add-feed", "+ Add feed", false));
         SelectedTabId = "assistant";
     }
@@ -457,6 +465,7 @@ public partial class MainWindowViewModel : ObservableObject
     public bool ShowAssistant => SelectedTabId == "assistant";
     public bool ShowReceipts => SelectedTabId == "receipts";
     public bool ShowReconcile => SelectedTabId == "reconcile";
+    public bool ShowSettings => SelectedTabId == "settings";
     public bool ShowFeed => SelectedFeed is not null && SelectedTabId == SelectedFeed.FeedId;
 
     partial void OnSelectedTabIdChanged(string value)
@@ -465,6 +474,7 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowAssistant));
         OnPropertyChanged(nameof(ShowReceipts));
         OnPropertyChanged(nameof(ShowReconcile));
+        OnPropertyChanged(nameof(ShowSettings));
         OnPropertyChanged(nameof(ShowFeed));
     }
 
