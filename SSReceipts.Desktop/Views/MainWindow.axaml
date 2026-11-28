@@ -9,21 +9,13 @@
         FontFamily="Inter"
         WindowStartupLocation="CenterScreen">
   <DockPanel>
-    <Border DockPanel.Dock="Top" Height="76" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="28,0">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-          <Border Width="40" Height="40" Background="#4F46E5" CornerRadius="12">
-            <TextBlock Text="S" Foreground="White" FontWeight="Black" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
-          </Border>
-          <TextBlock VerticalAlignment="Center" FontSize="22" FontWeight="ExtraBold" Foreground="#0F172A">
-            Super Simple <Run Foreground="#4F46E5">Receipts</Run>
-          </TextBlock>
-        </StackPanel>
-        <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-          <ItemsControl ItemsSource="{Binding Tabs}">
+    <Border DockPanel.Dock="Top" Height="30" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="4,0,8,0">
+      <Grid ColumnDefinitions="*,Auto">
+        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+          <ItemsControl ItemsSource="{Binding Tabs}" VerticalAlignment="Bottom">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
-                <StackPanel Orientation="Horizontal" Spacing="6" />
+                <StackPanel Orientation="Horizontal" Spacing="0" />
               </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
@@ -33,9 +25,9 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
         </ScrollViewer>
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-          <TextBlock Text="{Binding Assistant.AuthLabel}" VerticalAlignment="Center" Foreground="#64748B" FontWeight="SemiBold" />
-          <Button Classes="primary" Content="Sign in" Click="OpenSignIn" />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="8,0,0,0">
+          <TextBlock Text="{Binding Assistant.AuthLabel}" VerticalAlignment="Center" Foreground="#64748B" FontSize="12" />
+          <Button Classes="compact" Content="Sign in" Click="OpenSignIn" />
         </StackPanel>
       </Grid>
     </Border>

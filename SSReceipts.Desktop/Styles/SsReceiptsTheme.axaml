@@ -21,14 +21,41 @@
   <Style Selector="Button.tab">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="#64748B" />
-    <Setter Property="CornerRadius" Value="12" />
-    <Setter Property="Padding" Value="16,8" />
-    <Setter Property="FontWeight" Value="ExtraBold" />
-    <Setter Property="FontSize" Value="14" />
+    <Setter Property="CornerRadius" Value="0" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="MinHeight" Value="28" />
+    <Setter Property="Height" Value="28" />
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="BorderThickness" Value="0,0,0,2" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="VerticalAlignment" Value="Bottom" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.tab:pointerover">
+    <Setter Property="Background" Value="#F1F5F9" />
+    <Setter Property="Foreground" Value="#0F172A" />
   </Style>
   <Style Selector="Button.tab.active">
-    <Setter Property="Background" Value="#EEF2FF" />
+    <Setter Property="Background" Value="White" />
     <Setter Property="Foreground" Value="#4F46E5" />
+    <Setter Property="BorderBrush" Value="#4F46E5" />
+  </Style>
+  <Style Selector="Button.compact">
+    <Setter Property="Background" Value="#4F46E5" />
+    <Setter Property="Foreground" Value="White" />
+    <Setter Property="CornerRadius" Value="3" />
+    <Setter Property="Padding" Value="10,2" />
+    <Setter Property="MinHeight" Value="22" />
+    <Setter Property="Height" Value="22" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="Button.compact:pointerover">
+    <Setter Property="Background" Value="#4338CA" />
   </Style>
   <Style Selector="Button.danger">
     <Setter Property="Background" Value="White" />
