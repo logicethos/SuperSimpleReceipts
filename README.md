@@ -189,5 +189,7 @@ dotnet run --project SSReceipts.Desktop -- --import-overlay path/to/overlay.json
 
 `extend` merges parameters and the overlay wins. `data` fills a default parameter whose value is `customer_overlay`. Files named `ssreceipts-rules-overlay-*.json` are gitignored.
 
+The main window keeps Assistant and Receipts, and adds To Reconcile plus one tab per connected bank feed. Feeds are `IBankFeed` rows in the local SQLite database. With no live feed configured, the app seeds sample Starling and Revolut Business tabs. Each feed is a sortable, searchable grid (date, payee, description, amount, currency, status, linked receipt) with a column chooser and a status bar for last sync, unmatched count, and balance. `+ Add feed` stores another sample feed. To Reconcile lists bank lines with no purchase invoice beside invoices with no payment. TransactionMatcher suggestions have Approve and Reject. Approve writes the link in SQLite only. It does not call KashFlow. Reject hides the suggestion for the session and writes nothing.
+
 Publish self-contained builds with `SSReceipts.Desktop/publish/publish-all.sh` (or `publish-all.ps1` on Windows). The database file is created on first run under `%APPDATA%\SSReceipts` (Windows), `~/Library/Application Support/SSReceipts` (macOS), or `$XDG_DATA_HOME/SSReceipts` / `~/.local/share/SSReceipts` (Linux). It is not inside the executable. macOS output is wrapped as `SSReceipts.app`.
 

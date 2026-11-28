@@ -19,6 +19,7 @@ public partial class App : Application
         {
             var model = new MainWindowViewModel(services);
             await model.Assistant.RefreshAuthAsync().ConfigureAwait(true);
+            await model.LoadFeedsAsync().ConfigureAwait(true);
             desktop.MainWindow = new MainWindow { DataContext = model };
             desktop.Exit += async (_, _) => await services.DisposeAsync().ConfigureAwait(false);
         }

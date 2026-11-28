@@ -10,6 +10,42 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        DataContextChanged += (_, _) =>
+        {
+            if (DataContext is MainWindowViewModel model)
+                model.PropertyChanged += (_, args) =>
+                {
+                    if (args.PropertyName is nameof(MainWindowViewModel.SelectedFeed) or nameof(MainWindowViewModel.ColumnChooserOpen))
+                        ApplyColumns();
+                };
+        };
+    }
+
+    private void ApplyColumns()
+    {
+        if (DataContext is not MainWindowViewModel model || model.SelectedFeed is null) return;
+        var grid = this.FindControl<DataGrid>("FeedGrid");
+        if (grid is null) return;
+        var feed = model.SelectedFeed;
+        feed.PropertyChanged -= FeedChanged;
+        feed.PropertyChanged += FeedChanged;
+        SetColumn(grid, "Date", feed.ShowDate);
+        SetColumn(grid, "Payee / counterparty", feed.ShowPayee);
+        SetColumn(grid, "Description", feed.ShowDescription);
+        SetColumn(grid, "Amount", feed.ShowAmount);
+        SetColumn(grid, "Currency", feed.ShowCurrency);
+        SetColumn(grid, "Status", feed.ShowStatus);
+        SetColumn(grid, "Linked receipt", feed.ShowReceipt);
+    }
+
+    private void FeedChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => ApplyColumns();
+
+    private static void SetColumn(DataGrid grid, string header, bool visible)
+    {
+        foreach (var column in grid.Columns)
+        {
+            if (column.Header?.ToString() == header) column.IsVisible = visible;
+        }
     }
 
     private async void OpenSignIn(object? sender, RoutedEventArgs e)

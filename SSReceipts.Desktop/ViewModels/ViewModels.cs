@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using PDFtoImage;
 using SkiaSharp;
 using SSReceipts.Core.Agent;
+using SSReceipts.Core.Banking;
 using SSReceipts.Core.Receipts;
 using SSReceipts.Core.Reconciliation;
 using SSReceipts.Desktop.Services;
@@ -235,33 +236,297 @@ public partial class ReceiptsViewModel : ObservableObject
     }
 }
 
+public partial class WorkspaceTab : ObservableObject
+{
+    public required string Id { get; init; }
+    public required string Title { get; init; }
+    public bool IsFeed { get; init; }
+    [ObservableProperty] private bool _isSelected;
+    public IRelayCommand? SelectCommand { get; set; }
+}
+
+public partial class BankLine
+{
+    public required string Id { get; init; }
+    public DateOnly Date { get; init; }
+    public string DateText => Date.ToString("yyyy-MM-dd");
+    public required string Payee { get; init; }
+    public required string Description { get; init; }
+    public decimal Amount { get; init; }
+    public string AmountText => Amount.ToString("0.00");
+    public required string Currency { get; init; }
+    public required string Status { get; init; }
+    public required string LinkedReceipt { get; init; }
+}
+
+public partial class BankFeedViewModel : ObservableObject
+{
+    private readonly AppServices _services;
+    private readonly List<BankLine> _all = new();
+
+    public BankFeedViewModel(AppServices services, string feedId)
+    {
+        _services = services;
+        FeedId = feedId;
+    }
+
+    public string FeedId { get; }
+    public Avalonia.Collections.AvaloniaList<BankLine> Rows { get; } = new();
+    [ObservableProperty] private string _title = "";
+    [ObservableProperty] private string _search = "";
+    [ObservableProperty] private string _statusFilter = "All";
+    [ObservableProperty] private string _lastSync = "Not synced";
+    [ObservableProperty] private string _unmatchedText = "0 unmatched";
+    [ObservableProperty] private string _balanceText = "";
+    [ObservableProperty] private bool _showDate = true;
+    [ObservableProperty] private bool _showPayee = true;
+    [ObservableProperty] private bool _showDescription = true;
+    [ObservableProperty] private bool _showAmount = true;
+    [ObservableProperty] private bool _showCurrency = true;
+    [ObservableProperty] private bool _showStatus = true;
+    [ObservableProperty] private bool _showReceipt = true;
+    public IReadOnlyList<string> StatusFilters { get; } = ["All", "Unmatched", "Suggested", "Matched"];
+
+    partial void OnSearchChanged(string value) => ApplyFilter();
+    partial void OnStatusFilterChanged(string value) => ApplyFilter();
+
+    public async Task LoadAsync()
+    {
+        var feeds = await _services.Banks.ListFeedsAsync().ConfigureAwait(true);
+        var feed = feeds.First(item => item.Id == FeedId);
+        Title = feed.DisplayName;
+        var synced = await _services.Banks.SyncAsync(FeedId).ConfigureAwait(true);
+        LastSync = "Last sync " + (synced.LastSyncedAt?.ToLocalTime().ToString("dd MMM yyyy HH:mm") ?? "never");
+        BalanceText = "Balance " + synced.Balance.ToString("0.00") + " " + synced.Currency;
+        var transactions = await _services.Banks.ListTransactionsAsync(FeedId).ConfigureAwait(true);
+        var receipts = await _services.Receipts.ListAsync().ConfigureAwait(true);
+        var suggestions = BankFeedStore.Suggest(transactions, receipts.ToList());
+        _all.Clear();
+        foreach (var transaction in transactions)
+        {
+            var suggestion = suggestions.FirstOrDefault(item => item.TransactionId == transaction.Id);
+            var status = transaction.StoredStatus == BankMatchStatus.Matched
+                ? "Matched"
+                : suggestion is null ? "Unmatched" : "Suggested";
+            var link = transaction.LinkedReceiptId ?? suggestion?.ReceiptId ?? "";
+            _all.Add(new BankLine
+            {
+                Id = transaction.Id,
+                Date = transaction.Date,
+                Payee = transaction.Payee,
+                Description = transaction.Description,
+                Amount = transaction.Amount,
+                Currency = transaction.Currency,
+                Status = status,
+                LinkedReceipt = link
+            });
+        }
+        UnmatchedText = _all.Count(line => line.Status != "Matched") + " unmatched";
+        ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        var query = Search.Trim();
+        Rows.Clear();
+        foreach (var line in _all.OrderByDescending(line => line.Date))
+        {
+            if (StatusFilter != "All" && !line.Status.Equals(StatusFilter, StringComparison.OrdinalIgnoreCase)) continue;
+            if (query.Length > 0 && !line.Payee.Contains(query, StringComparison.OrdinalIgnoreCase) && !line.Description.Contains(query, StringComparison.OrdinalIgnoreCase) && !line.LinkedReceipt.Contains(query, StringComparison.OrdinalIgnoreCase))
+                continue;
+            Rows.Add(line);
+        }
+    }
+}
+
+public partial class SuggestionLine
+{
+    public required string TransactionId { get; init; }
+    public required string ReceiptId { get; init; }
+    public required string Summary { get; init; }
+    public IRelayCommand? ApproveCommand { get; set; }
+    public IRelayCommand? RejectCommand { get; set; }
+}
+
+public partial class ReconcileViewModel : ObservableObject
+{
+    private readonly AppServices _services;
+    private readonly HashSet<string> _rejected = new();
+
+    public ReconcileViewModel(AppServices services) => _services = services;
+
+    public Avalonia.Collections.AvaloniaList<BankLine> UnmatchedTransactions { get; } = new();
+    public Avalonia.Collections.AvaloniaList<string> UnpaidInvoices { get; } = new();
+    public Avalonia.Collections.AvaloniaList<SuggestionLine> Suggestions { get; } = new();
+    [ObservableProperty] private string _note = "Suggestions are not written until you click Approve. Approve stores the link locally and does not call KashFlow.";
+
+    public async Task LoadAsync()
+    {
+        await _services.Banks.EnsureSamplesAsync().ConfigureAwait(true);
+        var transactions = await _services.Banks.ListAllTransactionsAsync().ConfigureAwait(true);
+        var receipts = (await _services.Receipts.ListAsync().ConfigureAwait(true)).ToList();
+        var linked = transactions.Where(item => item.LinkedReceiptId is not null).Select(item => item.LinkedReceiptId!).ToHashSet();
+        var suggestions = BankFeedStore.Suggest(transactions, receipts)
+            .Where(item => !_rejected.Contains(item.TransactionId))
+            .ToList();
+        UnmatchedTransactions.Clear();
+        foreach (var transaction in transactions.Where(item => item.StoredStatus != BankMatchStatus.Matched))
+        {
+            var suggestion = suggestions.FirstOrDefault(item => item.TransactionId == transaction.Id);
+            UnmatchedTransactions.Add(new BankLine
+            {
+                Id = transaction.Id,
+                Date = transaction.Date,
+                Payee = transaction.Payee,
+                Description = transaction.Description,
+                Amount = transaction.Amount,
+                Currency = transaction.Currency,
+                Status = suggestion is null ? "Unmatched" : "Suggested",
+                LinkedReceipt = suggestion?.ReceiptId ?? ""
+            });
+        }
+        UnpaidInvoices.Clear();
+        foreach (var receipt in receipts.Where(item => !linked.Contains(item.Id)))
+            UnpaidInvoices.Add($"{receipt.Id}  {receipt.SupplierName ?? receipt.Filename}  {receipt.CurrencySymbol}{receipt.Total:0.00}");
+        Suggestions.Clear();
+        foreach (var suggestion in suggestions)
+        {
+            var line = new SuggestionLine
+            {
+                TransactionId = suggestion.TransactionId,
+                ReceiptId = suggestion.ReceiptId,
+                Summary = $"{suggestion.Payee} {suggestion.Amount:0.00} → {suggestion.ReceiptId}. {suggestion.Reason}"
+            };
+            line.ApproveCommand = new RelayCommand(async () => await ApproveAsync(line));
+            line.RejectCommand = new RelayCommand(() => Reject(line));
+            Suggestions.Add(line);
+        }
+    }
+
+    private async Task ApproveAsync(SuggestionLine line)
+    {
+        await _services.Banks.ApproveMatchAsync(line.TransactionId, line.ReceiptId).ConfigureAwait(true);
+        await LoadAsync().ConfigureAwait(true);
+    }
+
+    private void Reject(SuggestionLine line)
+    {
+        _rejected.Add(line.TransactionId);
+        Suggestions.Remove(line);
+        var row = UnmatchedTransactions.FirstOrDefault(item => item.Id == line.TransactionId);
+        if (row is null) return;
+        var index = UnmatchedTransactions.IndexOf(row);
+        UnmatchedTransactions[index] = new BankLine
+        {
+            Id = row.Id,
+            Date = row.Date,
+            Payee = row.Payee,
+            Description = row.Description,
+            Amount = row.Amount,
+            Currency = row.Currency,
+            Status = "Unmatched",
+            LinkedReceipt = ""
+        };
+    }
+}
+
 public partial class MainWindowViewModel : ObservableObject
 {
+    private readonly Dictionary<string, BankFeedViewModel> _feeds = new();
+
     public MainWindowViewModel(AppServices services)
     {
         Services = services;
         Assistant = new AssistantViewModel(services);
         Receipts = new ReceiptsViewModel(services);
+        Reconcile = new ReconcileViewModel(services);
+        Tabs.Add(MakeTab("assistant", "Assistant", false));
+        Tabs.Add(MakeTab("receipts", "Receipts", false));
+        Tabs.Add(MakeTab("reconcile", "To Reconcile", false));
+        Tabs.Add(MakeTab("add-feed", "+ Add feed", false));
+        SelectedTabId = "assistant";
     }
 
     public AppServices Services { get; }
     public AssistantViewModel Assistant { get; }
     public ReceiptsViewModel Receipts { get; }
-    [ObservableProperty] private bool _showAssistant = true;
-    [ObservableProperty] private bool _showReceipts;
+    public ReconcileViewModel Reconcile { get; }
+    public Avalonia.Collections.AvaloniaList<WorkspaceTab> Tabs { get; } = new();
+    [ObservableProperty] private string _selectedTabId = "assistant";
+    [ObservableProperty] private BankFeedViewModel? _selectedFeed;
+    public bool ShowAssistant => SelectedTabId == "assistant";
+    public bool ShowReceipts => SelectedTabId == "receipts";
+    public bool ShowReconcile => SelectedTabId == "reconcile";
+    public bool ShowFeed => SelectedFeed is not null && SelectedTabId == SelectedFeed.FeedId;
 
-    [RelayCommand]
-    private void ShowAssistantTab()
+    partial void OnSelectedTabIdChanged(string value)
     {
-        ShowAssistant = true;
-        ShowReceipts = false;
+        foreach (var tab in Tabs) tab.IsSelected = tab.Id == value;
+        OnPropertyChanged(nameof(ShowAssistant));
+        OnPropertyChanged(nameof(ShowReceipts));
+        OnPropertyChanged(nameof(ShowReconcile));
+        OnPropertyChanged(nameof(ShowFeed));
+    }
+
+    public async Task LoadFeedsAsync()
+    {
+        var feeds = await Services.Banks.ListFeedsAsync().ConfigureAwait(true);
+        var add = Tabs.First(tab => tab.Id == "add-feed");
+        foreach (var feed in feeds)
+        {
+            if (Tabs.Any(tab => tab.Id == feed.Id)) continue;
+            var index = Tabs.IndexOf(add);
+            Tabs.Insert(index, MakeTab(feed.Id, feed.DisplayName, true));
+            _feeds[feed.Id] = new BankFeedViewModel(Services, feed.Id);
+        }
     }
 
     [RelayCommand]
-    private async Task ShowReceiptsTab()
+    private async Task SelectTab(string id)
     {
-        ShowAssistant = false;
-        ShowReceipts = true;
-        if (Receipts.Rows.Count == 0) await Receipts.RefreshCommand.ExecuteAsync(null);
+        if (id == "add-feed")
+        {
+            AddingFeed = true;
+            return;
+        }
+        AddingFeed = false;
+        SelectedTabId = id;
+        if (id == "receipts" && Receipts.Rows.Count == 0) await Receipts.RefreshCommand.ExecuteAsync(null);
+        if (id == "reconcile") await Reconcile.LoadAsync();
+        if (_feeds.TryGetValue(id, out var feed))
+        {
+            SelectedFeed = feed;
+            await feed.LoadAsync();
+            OnPropertyChanged(nameof(ShowFeed));
+        }
+        else
+        {
+            SelectedFeed = null;
+        }
+    }
+
+    [ObservableProperty] private bool _addingFeed;
+    [ObservableProperty] private bool _columnChooserOpen;
+    [ObservableProperty] private string _newFeedName = "";
+    [ObservableProperty] private string _newFeedCurrency = "GBP";
+
+    [RelayCommand]
+    private async Task ConfirmAddFeedAsync()
+    {
+        var created = await Services.Banks.AddSampleFeedAsync(NewFeedName, NewFeedCurrency).ConfigureAwait(true);
+        NewFeedName = "";
+        AddingFeed = false;
+        await LoadFeedsAsync().ConfigureAwait(true);
+        await SelectTab(created.Id);
+    }
+
+    [RelayCommand]
+    private void CancelAddFeed() => AddingFeed = false;
+
+    private WorkspaceTab MakeTab(string id, string title, bool isFeed)
+    {
+        var tab = new WorkspaceTab { Id = id, Title = title, IsFeed = isFeed, IsSelected = id == SelectedTabId };
+        tab.SelectCommand = new RelayCommand(async () => await SelectTab(id));
+        return tab;
     }
 }

@@ -1,6 +1,7 @@
 using System.Net.Http;
 using SSReceipts.Core.Agent;
 using SSReceipts.Core.Auth;
+using SSReceipts.Core.Banking;
 using SSReceipts.Core.Data;
 using SSReceipts.Core.Receipts;
 using SSReceipts.Core.Reconciliation;
@@ -15,6 +16,7 @@ public sealed class AppServices : IAsyncDisposable
     public DesktopSettings Settings { get; private set; }
     public SsReceiptsDatabase Database { get; }
     public RuleStore Rules { get; }
+    public BankFeedStore Banks { get; }
     public SwitchingReceiptGateway Receipts { get; }
     public ReconciliationRunner Reconciliation { get; }
     public ApprovalBroker Approvals { get; } = new();
@@ -30,6 +32,7 @@ public sealed class AppServices : IAsyncDisposable
         Settings = DesktopSettings.Load();
         Database = new SsReceiptsDatabase();
         Rules = new RuleStore(Database);
+        Banks = new BankFeedStore(Database);
         Receipts = new SwitchingReceiptGateway(new HttpClient(), Settings.ReceiptsApiUrl);
         Reconciliation = new ReconciliationRunner(Rules, new IReconciliationModule[] { new TotalsBalanceModule(), new SupplierMatchModule() });
         Tools = new AgentToolHost(Receipts, Rules, () => Settings.CustomerId);
