@@ -21,3 +21,10 @@ dist/
 # Logs
 *.log
 logs/
+
+# Desktop publish output and the pinned Cursor SDK bridge binaries.
+# The binaries are fetched from the v1.5.2 GitHub release (see fetch-bridge.sh).
+# They are not committed: each one embeds a Bun runtime and is about 100MB.
+artifacts/
+SSReceipts.Desktop/Bridge/runtimes/
+*.app/

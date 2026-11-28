@@ -166,3 +166,20 @@ Build and deploy this API against that library in one step. Merging pull request
 ## Updating an existing database
 
 Startup adds `inbox_items.instructions` with `ALTER TABLE` when that column is missing, and creates `app_config` when that table is missing. It does not delete or rebuild `kashflow_learning.db`. Restart the API after updating the code. The UI is the React build in `SuperSimpleReceipts.Api/wwwroot`; rebuild `frontend` into that folder when serving the app from the API. A webhook URL saved with `set_webhook` is read on each delivery, so changing it does not require a restart.
+
+## Desktop app
+
+The Avalonia app is `SSReceipts.Desktop` (assembly name `SSReceipts`). It targets .NET 11. The existing API and tests stay on .NET 10.
+
+```bash
+dotnet run --project SSReceipts.Desktop
+```
+
+Sign in with a Cursor user or service-account API key (Dashboard → API Keys). Team Admin keys are not supported. The key is stored in the OS credential store. `CURSOR_API_KEY` is also read and is not copied into that store.
+
+The assistant talks to Cursor through the pinned SDK bridge (`cursor-sdk-bridge` 1.5.2). Fetch the binaries with `SSReceipts.Desktop/publish/fetch-bridge.sh`. A blank model id uses Cursor Auto: the catalog entry whose id is `default` or `auto`, or whose display name is Auto. If Auto is not in the catalog, the first listed model is used. Set a model id in Sign in, or `SSRECEIPTS_MODEL`, to override that.
+
+`SSRECEIPTS_AGENT_TRANSPORT=http` and `SSRECEIPTS_AGENT_URL` select the alternate Agent SDK HTTP client instead of the bridge. Without a key, or without the bridge binary, the Assistant tab uses the stub client.
+
+Publish self-contained builds with `SSReceipts.Desktop/publish/publish-all.sh` (or `publish-all.ps1` on Windows). The database file is created on first run under `%APPDATA%\SSReceipts` (Windows), `~/Library/Application Support/SSReceipts` (macOS), or `$XDG_DATA_HOME/SSReceipts` / `~/.local/share/SSReceipts` (Linux). It is not inside the executable. macOS output is wrapped as `SSReceipts.app`.
+

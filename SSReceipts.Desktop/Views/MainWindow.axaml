@@ -1,0 +1,145 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:SSReceipts.Desktop.ViewModels"
+        x:Class="SSReceipts.Desktop.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="Super Simple Receipts"
+        Width="1280" Height="840"
+        Background="#F8FAFC"
+        FontFamily="Inter"
+        WindowStartupLocation="CenterScreen">
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Height="76" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="28,0">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+          <Border Width="40" Height="40" Background="#4F46E5" CornerRadius="12">
+            <TextBlock Text="S" Foreground="White" FontWeight="Black" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+          <TextBlock VerticalAlignment="Center" FontSize="22" FontWeight="ExtraBold" Foreground="#0F172A">
+            Super Simple <Run Foreground="#4F46E5">Receipts</Run>
+          </TextBlock>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" VerticalAlignment="Center">
+          <Button Classes.tab="True" Classes.active="{Binding ShowAssistant}" Content="Assistant" Command="{Binding ShowAssistantTabCommand}" />
+          <Button Classes.tab="True" Classes.active="{Binding ShowReceipts}" Content="Receipts" Command="{Binding ShowReceiptsTabCommand}" />
+        </StackPanel>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+          <TextBlock Text="{Binding Assistant.AuthLabel}" VerticalAlignment="Center" Foreground="#64748B" FontWeight="SemiBold" />
+          <Button Classes="primary" Content="Sign in" Click="OpenSignIn" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <Grid IsVisible="{Binding ShowAssistant}" Margin="28">
+      <DockPanel>
+        <Border DockPanel.Dock="Bottom" Background="White" CornerRadius="24" Padding="12" Margin="0,16,0,0" BorderBrush="#E2E8F0" BorderThickness="1">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBox Watermark="Ask about a receipt, VAT, a match, or a rule" Text="{Binding Assistant.Draft}" AcceptsReturn="False" KeyDown="InputKeyDown" />
+            <Button Grid.Column="1" Classes="primary" Content="Send" Margin="12,0,0,0" Command="{Binding Assistant.SendCommand}" />
+          </Grid>
+        </Border>
+        <ScrollViewer x:Name="ChatScroll">
+          <ItemsControl ItemsSource="{Binding Assistant.Lines}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ChatLine">
+                <StackPanel Margin="0,0,0,14" MaxWidth="760" HorizontalAlignment="Left">
+                  <TextBlock Classes="kicker" Text="{Binding Role}" />
+                  <Border Classes="approval" IsVisible="{Binding IsApproval}" Margin="0,6,0,0">
+                    <StackPanel Spacing="10">
+                      <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#78350F" />
+                      <TextBlock Text="{Binding State}" IsVisible="{Binding !ShowActions}" Foreground="#92400E" />
+                      <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding ShowActions}">
+                        <Button Classes="primary" Content="Approve" Command="{Binding ApproveCommand}" />
+                        <Button Classes="danger" Content="Deny" Command="{Binding DenyCommand}" />
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+                  <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontSize="16" Foreground="#0F172A" Margin="0,4,0,0" IsVisible="{Binding !IsApproval}" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </DockPanel>
+    </Grid>
+
+    <DockPanel IsVisible="{Binding ShowReceipts}" Margin="0">
+      <Border DockPanel.Dock="Top" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="28,18">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,12">
+            <TextBlock Classes="kicker" Text="INBOX QUEUE" VerticalAlignment="Center" />
+            <Button Classes="quiet" Content="Sync" Command="{Binding Receipts.RefreshCommand}" Margin="16,0,0,0" />
+            <TextBlock Text="{Binding Receipts.Status}" Margin="16,0,0,0" VerticalAlignment="Center" Foreground="#94A3B8" />
+          </StackPanel>
+          <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <ListBox ItemsSource="{Binding Receipts.Rows}" SelectedItem="{Binding Receipts.Selected}" Background="Transparent" BorderThickness="0">
+              <ListBox.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="16" />
+                </ItemsPanelTemplate>
+              </ListBox.ItemsPanel>
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:ReceiptRow">
+                  <Border Classes="card" Width="280" Padding="16">
+                    <StackPanel>
+                      <TextBlock Text="{Binding Title}" FontWeight="ExtraBold" FontSize="15" Foreground="#0F172A" />
+                      <TextBlock Text="{Binding Subtitle}" Foreground="#94A3B8" FontSize="11" FontWeight="Bold" Margin="0,6,0,0" />
+                      <TextBlock Text="{Binding Amount}" Foreground="#4F46E5" FontWeight="Black" FontSize="18" Margin="0,8,0,0" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+      <Grid ColumnDefinitions="*,*">
+        <Border Background="#E2E8F0" Padding="24">
+          <Border Background="White" CornerRadius="16" ClipToBounds="True">
+            <Image Source="{Binding Receipts.Preview}" Stretch="Uniform" />
+          </Border>
+        </Border>
+        <ScrollViewer Grid.Column="1" Background="White" Padding="36,28">
+          <StackPanel Spacing="16">
+            <TextBlock Classes="kicker" Text="IDENTIFIED SUPPLIER" Foreground="#4F46E5" />
+            <TextBlock Text="{Binding Receipts.Supplier}" FontSize="22" FontWeight="Black" />
+            <TextBlock Text="{Binding Receipts.Match}" FontWeight="Bold" Foreground="#0F172A" />
+            <TextBlock Text="{Binding Receipts.Instructions}" TextWrapping="Wrap" Foreground="#78350F" />
+            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
+              <StackPanel>
+                <TextBlock Classes="kicker" Text="INVOICE DATE" />
+                <TextBlock Text="{Binding Receipts.Date}" FontSize="18" FontWeight="Bold" />
+              </StackPanel>
+              <StackPanel Grid.Column="1">
+                <TextBlock Classes="kicker" Text="REFERENCE" />
+                <TextBlock Text="{Binding Receipts.Reference}" FontSize="18" FontWeight="Bold" />
+              </StackPanel>
+              <StackPanel Grid.Row="1" Margin="0,12,0,0">
+                <TextBlock Classes="kicker" Text="DESCRIPTION" />
+                <TextBlock Text="{Binding Receipts.Description}" FontSize="16" TextWrapping="Wrap" />
+              </StackPanel>
+            </Grid>
+            <Border Classes="amber">
+              <StackPanel Spacing="10">
+                <TextBlock Classes="kicker" Text="NET" Foreground="#B45309" />
+                <TextBox Text="{Binding Receipts.Net}" />
+                <TextBlock Classes="kicker" Text="VAT" Foreground="#B45309" />
+                <TextBox Text="{Binding Receipts.Vat}" />
+                <TextBlock Classes="kicker" Text="TOTAL" Foreground="#B45309" />
+                <TextBox Text="{Binding Receipts.Total}" />
+              </StackPanel>
+            </Border>
+            <TextBlock Text="{Binding Receipts.Findings}" TextWrapping="Wrap" />
+            <WrapPanel Orientation="Horizontal">
+              <Button Classes="primary" Content="Accept match" Command="{Binding Receipts.AcceptCommand}" Margin="0,0,8,8" />
+              <Button Classes="quiet" Content="Reject match" Command="{Binding Receipts.RejectCommand}" Margin="0,0,8,8" />
+              <Button Classes="primary" Content="Save totals" Command="{Binding Receipts.SaveTotalsCommand}" Margin="0,0,8,8" />
+              <Button Classes="primary" Content="Submit to KashFlow" Command="{Binding Receipts.SubmitCommand}" Margin="0,0,8,8" />
+              <Button Classes="danger" Content="Delete" Command="{Binding Receipts.DeleteCommand}" Margin="0,0,8,8" />
+            </WrapPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+    </DockPanel>
+  </DockPanel>
+</Window>

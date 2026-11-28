@@ -9,7 +9,7 @@ using SuperSimpleReceipts.Api.Models;
 using SuperSimpleReceipts.Api.Services;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using System.Text.RegularExpressions;
+using SSReceipts.Core.Receipts;
 
 namespace SuperSimpleReceipts.Api.Controllers
 {
@@ -248,13 +248,12 @@ namespace SuperSimpleReceipts.Api.Controllers
             var match = suppliers.FirstOrDefault(s => ((string)s.Name).ToLower().Trim() == name);
             if (match != null) return new { id = (int)match.SupplierID, name = (string)match.Name };
 
-            // 3. Normalized Fuzzy Match
-            string Normalize(string s) => Regex.Replace(s.ToLower(), @"\b(services|ltd|limited|plc|uk|group|llp|accounting|accountancy|solutions|intl|international)\b", "").Trim();
-            var normalizedExt = Normalize(name);
+            // 3. Normalized Fuzzy Match. Same suffix strip as the desktop reconciliation module.
+            var normalizedExt = SupplierNameNormalizer.Normalize(name);
             if (string.IsNullOrEmpty(normalizedExt)) return null;
 
             match = suppliers.FirstOrDefault(s => {
-                var normS = Normalize((string)s.Name);
+                var normS = SupplierNameNormalizer.Normalize((string)s.Name);
                 return normS == normalizedExt || normS.Contains(normalizedExt) || normalizedExt.Contains(normS);
             });
 

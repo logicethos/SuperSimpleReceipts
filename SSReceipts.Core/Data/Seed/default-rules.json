@@ -1,0 +1,43 @@
+[
+  {
+    "ruleKey": "totals.gross-equals-net-plus-vat",
+    "category": "totals",
+    "version": 1,
+    "definition": {
+      "type": "balance",
+      "expression": "gross = net + vat",
+      "tolerance": 0.01,
+      "description": "Gross must equal net plus VAT within one penny."
+    }
+  },
+  {
+    "ruleKey": "vat.amount-matches-rate",
+    "category": "vat",
+    "version": 1,
+    "definition": {
+      "type": "vat-rate",
+      "tolerance": 0.01,
+      "description": "When a VAT rate is known, the VAT amount should equal net times that rate, within one penny."
+    }
+  },
+  {
+    "ruleKey": "match.supplier-name-normalised",
+    "category": "matching",
+    "version": 1,
+    "definition": {
+      "type": "supplier-match",
+      "description": "Match the supplier on a normalised name. Ignore generic company suffixes such as Ltd and Limited.",
+      "suffixes": ["ltd", "limited", "plc", "llp", "inc", "llc", "uk", "group"]
+    }
+  },
+  {
+    "ruleKey": "currency.home-unit",
+    "category": "currency",
+    "version": 1,
+    "definition": {
+      "type": "home-currency",
+      "home": "GBP",
+      "description": "Treat GBP as the home currency. A foreign receipt needs a rate in foreign units per 1 home unit."
+    }
+  }
+]

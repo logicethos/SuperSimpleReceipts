@@ -1,0 +1,33 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SSReceipts.Desktop.Views.SignInWindow"
+        Title="Sign in to Cursor"
+        Width="560" Height="640"
+        Background="White"
+        WindowStartupLocation="CenterOwner"
+        Padding="28">
+  <ScrollViewer>
+    <StackPanel Spacing="12">
+      <TextBlock Text="Sign in" FontSize="28" FontWeight="Black" />
+      <TextBlock TextWrapping="Wrap" Foreground="#64748B" Text="The assistant uses a Cursor user or service-account API key. Team Admin keys are not supported. The key is stored in the operating system credential store and is not written into the app settings file." />
+      <TextBlock Classes="kicker" Text="API KEY" />
+      <TextBox x:Name="ApiKeyBox" PasswordChar="•" Watermark="Cursor dashboard API key" />
+      <Button Classes="primary" Content="Save API key" Click="SaveKey" HorizontalAlignment="Left" />
+      <Button Classes="quiet" Content="Sign out" Click="SignOut" HorizontalAlignment="Left" />
+      <TextBlock x:Name="Status" TextWrapping="Wrap" />
+      <TextBlock Classes="kicker" Text="AGENT" Margin="0,12,0,0" />
+      <TextBlock TextWrapping="Wrap" Foreground="#64748B" Text="Bridge is the default. Set the HTTP URL only if you run a separate Agent SDK server." />
+      <TextBox x:Name="TransportBox" Watermark="bridge or http" />
+      <TextBox x:Name="AgentUrlBox" Watermark="http://127.0.0.1:3000/ssreceipts" />
+      <TextBox x:Name="ModelBox" Watermark="Model id (blank uses Auto)" />
+      <TextBox x:Name="CustomerBox" Watermark="Customer id" />
+      <Button Classes="quiet" Content="Save connection" Click="SaveConnection" HorizontalAlignment="Left" />
+      <TextBlock Classes="kicker" Text="OAUTH (PARTNER APP)" Margin="0,12,0,0" />
+      <TextBlock TextWrapping="Wrap" Foreground="#64748B" Text="Cursor's published OAuth flow needs a client id and secret from a registered partner application. This app does not include either. The bridge still needs an API key." />
+      <TextBox x:Name="ClientIdBox" Watermark="oauth client id" />
+      <TextBox x:Name="ClientSecretBox" PasswordChar="•" Watermark="oauth client secret" />
+      <TextBox x:Name="RedirectBox" Watermark="http://127.0.0.1:port/callback (optional)" />
+      <Button Classes="primary" Content="Sign in with browser" Click="OAuth" HorizontalAlignment="Left" />
+    </StackPanel>
+  </ScrollViewer>
+</Window>
