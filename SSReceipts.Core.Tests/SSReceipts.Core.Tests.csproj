@@ -18,4 +18,8 @@
     <ProjectReference Include="..\SSReceipts.Desktop\SSReceipts.Desktop.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="Fixtures\synthetic-customer-overlay.json" CopyToOutputDirectory="PreserveNewest" Link="Fixtures\synthetic-customer-overlay.json" />
+  </ItemGroup>
+
 </Project>

@@ -24,6 +24,7 @@ public sealed class CustomerRuleRow
     public string? DefinitionJson { get; set; }
     public bool Disabled { get; set; }
     public string Source { get; set; } = "";
+    public string? OverlayMode { get; set; }
     public string? Note { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }

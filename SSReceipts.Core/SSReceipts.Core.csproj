@@ -20,7 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Data/Seed/default-rules.json" LogicalName="SSReceipts.Core.default-rules.json" />
+    <EmbeddedResource Include="Data/Seed/ssreceipts-rules-defaults.json" LogicalName="SSReceipts.Core.default-rules.json" />
   </ItemGroup>
 
 </Project>

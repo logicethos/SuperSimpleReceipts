@@ -17,30 +17,33 @@ public class RuleStoreTests
         var database = await NewDatabase();
         var store = new RuleStore(database);
         var effective = await store.GetEffectiveAsync("local", includeDisabled: false);
-        Assert.Contains(effective, rule => rule.RuleKey == "totals.gross-equals-net-plus-vat" && rule.Layer == "default");
+        Assert.Contains(effective, rule => rule.RuleKey == "payment.date.use_statement_settled_date" && rule.Layer == "default");
+        Assert.Equal(57, effective.Count);
 
         await store.SaveCustomerRuleAsync(new CustomerRuleDraft(
             "local",
-            "totals.gross-equals-net-plus-vat",
-            "totals",
-            """{"type":"balance","tolerance":0.05,"description":"Customer tolerance."}""",
+            "payment.date.use_statement_settled_date",
+            "dates",
+            """{"overlay_mode":"extend","parameters":{"timezone":"Europe/London"}}""",
             false,
             "user",
-            "Wider tolerance"));
+            null,
+            "extend"));
         effective = await store.GetEffectiveAsync("local", includeDisabled: false);
-        var totals = Assert.Single(effective, rule => rule.RuleKey == "totals.gross-equals-net-plus-vat");
-        Assert.Equal("customer", totals.Layer);
-        Assert.Contains("0.05", totals.DefinitionJson);
+        var dated = Assert.Single(effective, rule => rule.RuleKey == "payment.date.use_statement_settled_date");
+        Assert.Equal("customer", dated.Layer);
+        Assert.Contains("Europe/London", dated.DefinitionJson);
+        Assert.Contains("settlement_time", dated.DefinitionJson);
 
-        await store.SaveCustomerRuleAsync(new CustomerRuleDraft("local", "match.supplier-name-normalised", "matching", null, true, "agent", "Turn off"));
+        await store.SaveCustomerRuleAsync(new CustomerRuleDraft("local", "vat.only_jurisdiction_vat_is_reclaimable", "vat", null, true, "agent", "Turn off"));
         effective = await store.GetEffectiveAsync("local", includeDisabled: false);
-        Assert.DoesNotContain(effective, rule => rule.RuleKey == "match.supplier-name-normalised");
+        Assert.DoesNotContain(effective, rule => rule.RuleKey == "vat.only_jurisdiction_vat_is_reclaimable");
         var catalog = await store.GetEffectiveAsync("local", includeDisabled: true);
-        Assert.Contains(catalog, rule => rule.RuleKey == "match.supplier-name-normalised" && !rule.Enabled);
+        Assert.Contains(catalog, rule => rule.RuleKey == "vat.only_jurisdiction_vat_is_reclaimable" && !rule.Enabled);
 
-        await store.ResetToDefaultAsync("local", "match.supplier-name-normalised");
+        await store.ResetToDefaultAsync("local", "vat.only_jurisdiction_vat_is_reclaimable");
         effective = await store.GetEffectiveAsync("local", includeDisabled: false);
-        Assert.Contains(effective, rule => rule.RuleKey == "match.supplier-name-normalised" && rule.Layer == "default");
+        Assert.Contains(effective, rule => rule.RuleKey == "vat.only_jurisdiction_vat_is_reclaimable" && rule.Layer == "default");
     }
 
     [Fact]
@@ -49,16 +52,16 @@ public class RuleStoreTests
         var database = await NewDatabase();
         await using var db = database.CreateContext();
         await DefaultRuleSeeder.ApplyJsonAsync(db, """
-            [{"ruleKey":"totals.gross-equals-net-plus-vat","category":"totals","version":2,"definition":{"type":"balance","tolerance":0.02}}]
+            [{"ruleKey":"payment.date.use_statement_settled_date","category":"dates","version":2,"definition":{"module":"PaymentDateResolver","description":"upgraded","parameters":{"timezone_source":"customer_settings.timezone"}}}]
             """);
         var store = new RuleStore(database);
-        await store.SaveCustomerRuleAsync(new CustomerRuleDraft("acme", "currency.home-unit", "currency", """{"type":"note","description":"Keep"}""", false, "user", null));
+        await store.SaveCustomerRuleAsync(new CustomerRuleDraft("acme", "vat.only_jurisdiction_vat_is_reclaimable", "vat", """{"overlay_mode":"extend","parameters":{"standard_rate":0.2}}""", false, "user", null, "extend"));
         await database.MigrateAndSeedAsync();
         var defaults = await store.GetEffectiveAsync("acme", includeDisabled: false);
-        var upgraded = defaults.Single(rule => rule.RuleKey == "totals.gross-equals-net-plus-vat");
+        var upgraded = defaults.Single(rule => rule.RuleKey == "payment.date.use_statement_settled_date");
         Assert.Equal(2, upgraded.DefaultVersion);
-        Assert.Contains(defaults, rule => rule.RuleKey == "currency.home-unit" && rule.Layer == "customer");
-        Assert.Contains(defaults, rule => rule.RuleKey == "vat.amount-matches-rate");
+        Assert.Contains(defaults, rule => rule.RuleKey == "vat.only_jurisdiction_vat_is_reclaimable" && rule.Layer == "customer");
+        Assert.Equal(57, defaults.Count);
     }
 
     [Fact]
@@ -129,10 +132,11 @@ public class ReceiptAndStubTests
     {
         var database = await NewDatabase();
         var store = new RuleStore(database);
-        await store.SaveCustomerRuleAsync(new CustomerRuleDraft("local", "totals.gross-equals-net-plus-vat", "totals", null, true, "user", null));
-        var runner = new ReconciliationRunner(store, new IReconciliationModule[] { new TotalsBalanceModule() });
-        var findings = await runner.EvaluateAsync("local", new ReconciliationInput("Example", 1, false, 20, 0, 22, "USD"));
-        Assert.Empty(findings);
+        await store.SaveCustomerRuleAsync(new CustomerRuleDraft("local", "vat.only_jurisdiction_vat_is_reclaimable", "vat", null, true, "user", null));
+        var vat = new VatRules(store);
+        var decision = await vat.DecideAsync("local", "GB123", 120m, true);
+        Assert.False(decision.Reclaimable);
+        Assert.Equal(0, decision.Vat);
     }
 
     private static async Task<SsReceiptsDatabase> NewDatabase()

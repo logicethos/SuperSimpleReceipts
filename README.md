@@ -181,5 +181,13 @@ The assistant talks to Cursor through the pinned SDK bridge (`cursor-sdk-bridge`
 
 `SSRECEIPTS_AGENT_TRANSPORT=http` and `SSRECEIPTS_AGENT_URL` select the alternate Agent SDK HTTP client instead of the bridge. Without a key, or without the bridge binary, the Assistant tab uses the stub client.
 
+The 57 anonymised reconciliation defaults are seeded from `SSReceipts.Core/Data/Seed/ssreceipts-rules-defaults.json`. Customer overlays are not shipped. Import one with:
+
+```bash
+dotnet run --project SSReceipts.Desktop -- --import-overlay path/to/overlay.json --customer local
+```
+
+`extend` merges parameters and the overlay wins. `data` fills a default parameter whose value is `customer_overlay`. Files named `ssreceipts-rules-overlay-*.json` are gitignored.
+
 Publish self-contained builds with `SSReceipts.Desktop/publish/publish-all.sh` (or `publish-all.ps1` on Windows). The database file is created on first run under `%APPDATA%\SSReceipts` (Windows), `~/Library/Application Support/SSReceipts` (macOS), or `$XDG_DATA_HOME/SSReceipts` / `~/.local/share/SSReceipts` (Linux). It is not inside the executable. macOS output is wrapped as `SSReceipts.app`.
 

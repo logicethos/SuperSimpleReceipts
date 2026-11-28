@@ -34,6 +34,7 @@ public sealed class SsReceiptsDbContext : DbContext
             entity.Property(row => row.DefinitionJson).HasColumnName("definition_json");
             entity.Property(row => row.Disabled).HasColumnName("disabled");
             entity.Property(row => row.Source).HasColumnName("source").IsRequired();
+            entity.Property(row => row.OverlayMode).HasColumnName("overlay_mode");
             entity.Property(row => row.Note).HasColumnName("note");
             entity.Property(row => row.CreatedAt).HasColumnName("created_at");
             entity.Property(row => row.UpdatedAt).HasColumnName("updated_at");

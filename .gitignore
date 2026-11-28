@@ -27,4 +27,5 @@ logs/
 # They are not committed: each one embeds a Bun runtime and is about 100MB.
 artifacts/
 SSReceipts.Desktop/Bridge/runtimes/
+ssreceipts-rules-overlay-*.json
 *.app/

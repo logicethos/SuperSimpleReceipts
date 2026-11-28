@@ -22,7 +22,8 @@ public sealed record CustomerRuleDraft(
     string? DefinitionJson,
     bool Disabled,
     string Source,
-    string? Note);
+    string? Note,
+    string? OverlayMode = null);
 
 public interface IRuleProvider
 {
@@ -94,17 +95,17 @@ public sealed class RuleStore : IRuleStore
         var ruleKey = RequireKey(draft.RuleKey);
         if (string.IsNullOrWhiteSpace(draft.Category))
             throw new ArgumentException("A category is required.", nameof(draft));
-        if (draft.Source is not ("agent" or "user"))
-            throw new ArgumentException("Source must be agent or user.", nameof(draft));
+        if (draft.Source is not ("agent" or "user" or "import"))
+            throw new ArgumentException("Source must be agent, user, or import.", nameof(draft));
         if (!draft.Disabled && string.IsNullOrWhiteSpace(draft.DefinitionJson))
             throw new ArgumentException("A customer rule needs a JSON definition, unless it only disables a default.", nameof(draft));
+        if (draft.DefinitionJson is { Length: > 2_000_000 })
+            throw new ArgumentException("The rule definition is too long.", nameof(draft));
         if (draft.DefinitionJson is not null)
         {
             using var parsed = JsonDocument.Parse(draft.DefinitionJson);
             if (parsed.RootElement.ValueKind != JsonValueKind.Object)
                 throw new ArgumentException("The rule definition must be a JSON object.", nameof(draft));
-            if (draft.DefinitionJson.Length > 8000)
-                throw new ArgumentException("The rule definition is too long.", nameof(draft));
         }
 
         var note = string.IsNullOrWhiteSpace(draft.Note) ? null : draft.Note.Trim();
@@ -123,6 +124,7 @@ public sealed class RuleStore : IRuleStore
                 DefinitionJson = draft.DefinitionJson,
                 Disabled = draft.Disabled,
                 Source = draft.Source,
+                OverlayMode = draft.OverlayMode,
                 Note = note,
                 CreatedAt = now,
                 UpdatedAt = now
@@ -134,6 +136,7 @@ public sealed class RuleStore : IRuleStore
             row.DefinitionJson = draft.DefinitionJson;
             row.Disabled = draft.Disabled;
             row.Source = draft.Source;
+            row.OverlayMode = draft.OverlayMode;
             row.Note = note;
             row.UpdatedAt = now;
         }
@@ -167,7 +170,7 @@ public sealed class RuleStore : IRuleStore
         return new EffectiveRule(
             rule.RuleKey,
             string.IsNullOrWhiteSpace(overlay.Category) ? rule.Category : overlay.Category,
-            string.IsNullOrWhiteSpace(overlay.DefinitionJson) ? rule.DefinitionJson : overlay.DefinitionJson,
+            RuleMerger.Merge(rule.DefinitionJson, overlay.DefinitionJson, overlay.OverlayMode),
             rule.Version,
             "customer",
             true,
