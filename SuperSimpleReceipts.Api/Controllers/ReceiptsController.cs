@@ -23,8 +23,9 @@ namespace SuperSimpleReceipts.Api.Controllers
         private readonly ReceiptIngestService _ingest;
         private readonly InboxService _inbox;
         private readonly IPurchaseInvoiceWebhook _webhook;
+        private readonly IConfiguration _config;
 
-        public ReceiptsController(AppDbContext db, KashFlowClient kf, GoogleDriveService gdrive, ReceiptIngestService ingest, InboxService inbox, IPurchaseInvoiceWebhook webhook)
+        public ReceiptsController(AppDbContext db, KashFlowClient kf, GoogleDriveService gdrive, ReceiptIngestService ingest, InboxService inbox, IPurchaseInvoiceWebhook webhook, IConfiguration config)
         {
             _db = db;
             _kf = kf;
@@ -32,6 +33,7 @@ namespace SuperSimpleReceipts.Api.Controllers
             _ingest = ingest;
             _inbox = inbox;
             _webhook = webhook;
+            _config = config;
         }
 
         [HttpGet("metadata")]
@@ -630,34 +632,58 @@ namespace SuperSimpleReceipts.Api.Controllers
             return Ok(prompts.Select(p => new { field_key = p.FieldKey, field_label = p.FieldLabel, prompt = p.Prompt }));
         }
 
+        private string ConfiguredKey(params string[] names)
+        {
+            foreach (var name in names)
+            {
+                var value = _config[name];
+                if (!string.IsNullOrWhiteSpace(value))
+                    return value;
+            }
+            return "";
+        }
+
+        private static object PublicModel(AiModelConfig model) => new
+        {
+            model.Id,
+            model.ProviderName,
+            model.HostUrl,
+            model.ModelName,
+            model.IsDefault,
+            model.UseReasoning
+        };
+
         [HttpGet("models")]
         public async Task<IActionResult> GetModels()
         {
             Console.WriteLine("🤖 API: Fetching AI models...");
             var models = await _db.AiModels.ToListAsync();
             
-            // Seed defaults if empty
+            // Seed defaults if empty. Keys come from configuration or the environment
+            // (GEMINI_API_KEY / XAI_API_KEY, or Ai:Google:ApiKey / Ai:Xai:ApiKey).
             if (models.Count == 0)
             {
+                var googleKey = ConfiguredKey("GEMINI_API_KEY", "Ai:Google:ApiKey");
+                var xaiKey = ConfiguredKey("XAI_API_KEY", "Ai:Xai:ApiKey");
                 var defaults = new List<AiModelConfig> {
                     new AiModelConfig {
                         ProviderName = "Google",
                         ModelName = "gemini-3-flash-preview",
                         IsDefault = true,
                         HostUrl = "https://generativelanguage.googleapis.com",
-                        ApiKey = "REDACTED"
+                        ApiKey = googleKey
                     },
                     new AiModelConfig {
                         ProviderName = "Google",
                         ModelName = "gemini-3.1-pro-preview",
                         HostUrl = "https://generativelanguage.googleapis.com",
-                        ApiKey = "REDACTED"
+                        ApiKey = googleKey
                     },
                     new AiModelConfig {
                         ProviderName = "X.AI",
                         ModelName = "grok-4.3",
                         HostUrl = "https://api.x.ai",
-                        ApiKey = "REDACTED",
+                        ApiKey = xaiKey,
                         UseReasoning = true
                     }
                 };
@@ -665,8 +691,8 @@ namespace SuperSimpleReceipts.Api.Controllers
                 await _db.SaveChangesAsync();
                 models.AddRange(defaults);
             }
-            
-            return Ok(models);
+
+            return Ok(models.Select(PublicModel));
         }
 
         [HttpPost("models")]
@@ -680,12 +706,22 @@ namespace SuperSimpleReceipts.Api.Controllers
                 }
 
                 if (model.Id > 0) {
+                    // GET /models no longer returns the key, so an edit that leaves it blank keeps the stored one.
+                    if (string.IsNullOrWhiteSpace(model.ApiKey))
+                    {
+                        var existingKey = await _db.AiModels.AsNoTracking()
+                            .Where(m => m.Id == model.Id)
+                            .Select(m => m.ApiKey)
+                            .FirstOrDefaultAsync();
+                        if (!string.IsNullOrEmpty(existingKey))
+                            model.ApiKey = existingKey;
+                    }
                     _db.AiModels.Update(model);
                 } else {
                     _db.AiModels.Add(model);
                 }
                 await _db.SaveChangesAsync();
-                return Ok(model);
+                return Ok(PublicModel(model));
             } catch (Exception e) {
                 return StatusCode(500, new { error = e.Message });
             }

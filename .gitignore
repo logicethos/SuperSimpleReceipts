@@ -3,6 +3,13 @@
 .env*
 *.db
 credentials.json
+data/seed-from-local.json
+data/*.json
+*.pem
+*.p12
+*.pfx
+secrets.json
+appsettings.*.local.json
 
 # .NET
 bin/
