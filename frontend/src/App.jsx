@@ -1148,7 +1148,7 @@ function App() {
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
-                        <button onClick={() => { setEditingModel(model); setShowAddModel(true); }} className="p-2 text-slate-400 hover:text-indigo-600 transition-colors"><SettingsIcon size={16} /></button>
+                        <button onClick={() => { setEditingModel({ ...model, apiKey: model.apiKey || '' }); setShowAddModel(true); }} className="p-2 text-slate-400 hover:text-indigo-600 transition-colors"><SettingsIcon size={16} /></button>
                         {!model.isDefault && <button onClick={() => deleteAiModel(model.id)} className="p-2 text-slate-400 hover:text-rose-600 transition-colors"><Trash2 size={16} /></button>}
                       </div>
                     </div>
@@ -2066,7 +2066,7 @@ function App() {
                       value={editingModel.apiKey}
                       onChange={(e) => setEditingModel({...editingModel, apiKey: e.target.value})}
                       className="w-full border-2 border-slate-100 rounded-3xl px-6 py-4 text-lg font-bold focus:border-indigo-600 focus:ring-0 outline-none bg-slate-50"
-                      placeholder="••••••••••••••••"
+                      placeholder={editingModel?.id ? "Leave blank to keep the saved key" : "••••••••••••••••"}
                     />
                  </div>
                  
