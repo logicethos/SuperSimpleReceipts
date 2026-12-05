@@ -37,6 +37,12 @@
     <ProjectReference Include="$(KashFlowProject)" />
   </ItemGroup>
 
+  <!-- The shared normalizer lives in SSReceipts.Core (net11). This API stays on net10,
+       so the same source file is compiled in here instead of a project reference. -->
+  <ItemGroup>
+    <Compile Include="..\SSReceipts.Core\Receipts\SupplierNameNormalizer.cs" Link="Shared\SupplierNameNormalizer.cs" />
+  </ItemGroup>
+
   <Target Name="RequireKashFlowLibrary" BeforeTargets="ResolveProjectReferences">
     <Error Condition="'$(KashFlowProject)' == ''" Text="KashFlow library project was not found. Clone https://github.com/logicethos/KashflowConnector next to this repository (expected ../../KashflowConnector/src/KashflowDLL/KashflowDLL.csproj). The checkout must include pull request 13 (branch cursor/foreign-receipt-gbp-lines-1814) or a later main that contains it. Pass /p:KashFlowProject= to point at a different csproj." />
   </Target>

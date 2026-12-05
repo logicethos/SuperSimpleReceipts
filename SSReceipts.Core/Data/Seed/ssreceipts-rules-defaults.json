@@ -1,0 +1,753 @@
+{
+  "version": "1.0",
+  "updated": "2026-11-28",
+  "layer": "defaults",
+  "purpose": "Generic, anonymised reconciliation rules for SSReceipts desktop (C#). Safe to seed for any customer. No customer bank names, supplier names, account details or personal information.",
+  "schema": {
+    "rule_key": "stable string id; overlay rows use the same key",
+    "category": "dates | matching | grouping | supplier | vat | fx | payment | credit_notes | kashflow_mapping | duplicates | invoice_sourcing | bank_transfers | workflow",
+    "module": "C# module that should own the rule",
+    "description": "generic rule text",
+    "parameters": "JSON object of concrete default values; null means unset and must be configured or left as a soft rule",
+    "edge_cases": "optional list of generic edge cases"
+  },
+  "modules": [
+    {
+      "name": "SupplierAliasResolver",
+      "purpose": "Map bank/card descriptors and alias groups to supplier codes; refuse to guess new coding."
+    },
+    {
+      "name": "TransactionMatcher",
+      "purpose": "Score and group bank payments against receipts (amount, date window, supplier, FX approximation, marketplace checkouts)."
+    },
+    {
+      "name": "VatRules",
+      "purpose": "Decide reclaimable VAT, reverse charge, mixed rates, and credit-note VAT from the invoice and precedents."
+    },
+    {
+      "name": "KashFlowInvoiceMapper",
+      "purpose": "Map a confirmed match to purchase-receipt and payment fields: nominals, method, FX rate, credit notes, tax-authority VAT."
+    },
+    {
+      "name": "DuplicateDetector",
+      "purpose": "Prevent double payments and unpaid duplicate receipts; handle intake resubmits."
+    },
+    {
+      "name": "EmailInvoiceFinder",
+      "purpose": "Find official invoices and credit notes from configured mailboxes and supplier-site playbooks."
+    },
+    {
+      "name": "PaymentDateResolver",
+      "purpose": "Convert bank timestamps to the statement settled date in the customer timezone."
+    },
+    {
+      "name": "ReconciliationWorkflow",
+      "purpose": "Orchestrate a run: work forward, add-only posting, transfers, reporting, tool caveats."
+    }
+  ],
+  "rules": [
+    {
+      "rule_key": "payment.date.use_statement_settled_date",
+      "category": "dates",
+      "module": "PaymentDateResolver",
+      "description": "The payment date posted to the books is the bank statement settled or completed date in the customer's local timezone, not the invoice date, not the card-authorisation or 'money left the account' time, and not the UTC calendar date of a timestamp.",
+      "parameters": {
+        "timezone_source": "customer_settings.timezone",
+        "prefer_fields": [
+          "settlement_time",
+          "date_completed",
+          "statement_date"
+        ],
+        "do_not_use_fields": [
+          "transaction_time",
+          "date_started",
+          "invoice_date",
+          "utc_date_prefix"
+        ],
+        "convert_timestamp_to_local_calendar_date": true
+      },
+      "edge_cases": [
+        "A payment at 23:01 UTC may already be the next calendar day in a UTC+0/+1 timezone.",
+        "Faster payments and direct debits often settle the same day; card payments often settle one or more days later — use that later statement date."
+      ]
+    },
+    {
+      "rule_key": "payment.date.change_requires_delete_and_reinsert",
+      "category": "dates",
+      "module": "PaymentDateResolver",
+      "description": "If the accounting package has no in-place update for a purchase-payment date, correct a wrong date by deleting the payment and re-inserting it with the same amount, bank account and method, dated to the statement date. Do not use a generic bank-transaction update, which may change only the bank line and leave the receipt payment date wrong. Confirm the receipt's amount paid is unchanged afterwards.",
+      "parameters": {
+        "strategy": "delete_then_insert",
+        "preserve": [
+          "amount",
+          "bank_account",
+          "payment_method"
+        ],
+        "forbid_generic_bank_transaction_update": true,
+        "verify_amount_paid_unchanged": true
+      }
+    },
+    {
+      "rule_key": "matching.criteria.amount_date_supplier",
+      "category": "matching",
+      "module": "TransactionMatcher",
+      "description": "Match each settled outgoing bank payment to a purchase receipt (or a confirmed group of receipts) using amount, date within the purchase date window, and supplier (including aliases).",
+      "parameters": {
+        "match_fields": [
+          "amount",
+          "date",
+          "supplier"
+        ],
+        "include_supplier_aliases": true,
+        "only_settled_outgoing": true
+      }
+    },
+    {
+      "rule_key": "matching.date_window.purchase",
+      "category": "matching",
+      "module": "TransactionMatcher",
+      "description": "Allow a short window of a few days between the invoice or receipt date and the bank statement date. Orders are typically paid at checkout, so a receipt should not post-date the payment. No exact day count was formally locked in; treat this as a soft window and do not force a match outside it.",
+      "parameters": {
+        "window_days": null,
+        "window_description": "a_few_days",
+        "receipts_should_not_postdate_payment": true,
+        "exact_day_count_locked": false
+      },
+      "edge_cases": [
+        "Card settlement can lag authorisation by one or more days, stretching the apparent gap.",
+        "If no exact window is configured, report near-misses rather than auto-posting."
+      ]
+    },
+    {
+      "rule_key": "matching.date_window.bank_transfer",
+      "category": "matching",
+      "module": "TransactionMatcher",
+      "description": "When checking whether an inter-account transfer is already posted, search both company bank feeds for the same amount within plus or minus N days before posting another leg.",
+      "parameters": {
+        "window_days": 3,
+        "window_inclusive": true,
+        "check_both_accounts": true
+      }
+    },
+    {
+      "rule_key": "matching.amount.exact_gbp_one_to_one",
+      "category": "matching",
+      "module": "TransactionMatcher",
+      "description": "If the bank amount equals the purchase receipt total in the home currency, treat it as a clean one-to-one match and post a single payment.",
+      "parameters": {
+        "require_exact_equality": true,
+        "currency": "home"
+      }
+    },
+    {
+      "rule_key": "matching.amount.penny_tolerance",
+      "category": "matching",
+      "module": "TransactionMatcher",
+      "description": "If the bank amount and the receipt total differ by a penny or two, pay the bank amount, note the penny difference, and leave the remainder for the user to settle. Do not auto-write-off.",
+      "parameters": {
+        "max_abs_difference": 0.02,
+        "currency": "home",
+        "action": "pay_bank_amount_leave_remainder",
+        "auto_write_off": false
+      }
+    },
+    {
+      "rule_key": "matching.fx.approximate_converted_value",
+      "category": "matching",
+      "module": "TransactionMatcher",
+      "description": "A foreign-currency invoice will not equal the home-currency bank amount exactly. Match on supplier, date and an approximate converted value, then post using the FX booking rule (book the receipt at the bank rate and pay the bank amount).",
+      "parameters": {
+        "match_on": [
+          "supplier",
+          "date",
+          "approximate_converted_home_amount"
+        ],
+        "exact_amount_not_required": true,
+        "formal_max_fx_gap_locked": false
+      }
+    },
+    {
+      "rule_key": "matching.ignore_declined_transactions",
+      "category": "matching",
+      "module": "TransactionMatcher",
+      "description": "Ignore declined or failed card attempts; they are not payments.",
+      "parameters": {
+        "ignore_statuses": [
+          "DECLINED",
+          "FAILED",
+          "REVERSED_AUTH"
+        ]
+      }
+    },
+    {
+      "rule_key": "matching.ignore_zero_amount_invoices",
+      "category": "matching",
+      "module": "TransactionMatcher",
+      "description": "Skip invoices whose total is zero; do not queue or post them.",
+      "parameters": {
+        "skip_if_total_equals": 0
+      }
+    },
+    {
+      "rule_key": "matching.ambiguous.skip_and_report",
+      "category": "matching",
+      "module": "TransactionMatcher",
+      "description": "If a match is ambiguous, do not post. Skip it and report it as outstanding.",
+      "parameters": {
+        "action": "skip_and_report"
+      }
+    },
+    {
+      "rule_key": "matching.grouped.one_bank_line_several_receipts",
+      "category": "grouping",
+      "module": "TransactionMatcher",
+      "description": "One bank debit may cover several purchase receipts (typical for marketplace checkouts). Post them with the accounting package's pay-multiple or bulk-payment operation so that a single bank-feed debit is split across the receipts. Do not post a separate payment per receipt, which creates one bank line per receipt and will not match the statement. Allocations must sum exactly to the bank amount.",
+      "parameters": {
+        "require_single_bank_feed_line": true,
+        "allocations_must_sum_to_bank_amount": true,
+        "forbid_per_receipt_payment_posts_for_groups": true,
+        "dry_run_first": true
+      }
+    },
+    {
+      "rule_key": "matching.grouped.by_checkout_not_cross_checkout_subset",
+      "category": "grouping",
+      "module": "TransactionMatcher",
+      "description": "For marketplace card charges, match a charge to the whole checkout (orders placed together at the same checkout time), not by subset-sum across different checkouts. A checkout may later split into separately shipped or invoiced orders, and some orders may have no books invoice. Match using the checkout's document-currency totals, not the books' home-currency invoice totals.",
+      "parameters": {
+        "group_key": "checkout_id_or_checkout_time",
+        "forbid_subset_sum_across_checkouts": true,
+        "allow_missing_invoices_inside_checkout": true,
+        "prefer_checkout_document_currency_totals": true
+      }
+    },
+    {
+      "rule_key": "matching.grouped.shortfall_on_largest_receipt",
+      "category": "grouping",
+      "module": "TransactionMatcher",
+      "description": "When the user has accepted a coupon or FX shortfall between a grouped card charge and the invoice totals, pay the smaller receipts in full, put the shortfall on the largest receipt, and leave that receipt part-paid for the user to settle. Do not add currency-fluctuation or forex gain/loss lines.",
+      "parameters": {
+        "allocation": "pay_smaller_in_full_shortfall_on_largest",
+        "leave_largest_part_paid": true,
+        "no_fx_adjustment_lines": true,
+        "requires_user_acceptance_of_shortfall": true,
+        "formal_max_shortfall_locked": false
+      }
+    },
+    {
+      "rule_key": "matching.personal_card.ask_then_post_to_owners_loan",
+      "category": "grouping",
+      "module": "TransactionMatcher",
+      "description": "When a checkout has no company-bank line, ask the user whether a personal card paid it. If confirmed, match the checkout's foreign-currency total to the card charge they give, then pay with a bulk payment from the directors' loan (or equivalent owner-current) account, dated the card charge date, total equal to the home-currency amount they were charged. If the foreign total does not match any checkout, report it; do not force a match. Refunds of items that never hit a company account and have no receipt are ignored.",
+      "parameters": {
+        "require_user_confirmation": true,
+        "bank_account_role": "directors_loan_or_owner_current",
+        "date": "card_charge_date",
+        "amount": "home_currency_charged",
+        "do_not_force_unmatched_totals": true,
+        "ignore_personal_refunds_with_no_receipt": true
+      }
+    },
+    {
+      "rule_key": "matching.personal_foreign_account.full_home_value_no_remainder",
+      "category": "grouping",
+      "module": "TransactionMatcher",
+      "description": "When the user pays from a personal foreign-currency account (so no home-currency card charge exists), post from the directors' loan account at each receipt's full home-currency book value. There is no remainder, no settle, and no currency-fluctuation line. Refunds to that personal account net off personally; no books entry if the refunded item has no receipt.",
+      "parameters": {
+        "bank_account_role": "directors_loan_or_owner_current",
+        "amount": "full_home_book_value_per_receipt",
+        "leave_remainder": false,
+        "no_settle": true,
+        "no_fx_lines": true
+      }
+    },
+    {
+      "rule_key": "supplier.alias.bank_descriptor_map",
+      "category": "supplier",
+      "module": "SupplierAliasResolver",
+      "description": "Map bank and card statement descriptors (payee text, merchant prefixes, and last-four card identifiers) to the customer's supplier codes. Descriptor tables are customer data, not generic defaults.",
+      "parameters": {
+        "inputs": [
+          "statement_payee",
+          "card_last4",
+          "reference"
+        ],
+        "outputs": [
+          "supplier_code",
+          "supplier_name",
+          "confidence"
+        ],
+        "descriptor_table": "customer_overlay"
+      }
+    },
+    {
+      "rule_key": "supplier.alias.treat_multiple_codes_as_one_vendor",
+      "category": "supplier",
+      "module": "SupplierAliasResolver",
+      "description": "Some vendors have more than one supplier code in the books. Treat those codes as one supplier when matching payments to receipts.",
+      "parameters": {
+        "alias_groups": "customer_overlay"
+      }
+    },
+    {
+      "rule_key": "supplier.do_not_guess_new_vendor_coding",
+      "category": "supplier",
+      "module": "SupplierAliasResolver",
+      "description": "Never guess a nominal code, VAT treatment, or payment method for a new or uncertain supplier. Report the item as outstanding and wait for the user.",
+      "parameters": {
+        "guess_nominal": false,
+        "guess_vat": false,
+        "guess_payment_method": false
+      }
+    },
+    {
+      "rule_key": "supplier.prefer_existing_related_code",
+      "category": "supplier",
+      "module": "SupplierAliasResolver",
+      "description": "When intake posts a new invoice, prefer an existing related supplier code already in the books over creating a new one, if that is what the intake system or a prior precedent already used. Do not invent a new code for a one-off trading name when a broader existing code is the house practice — but also do not silently merge unrelated sellers.",
+      "parameters": {
+        "prefer_existing_code": true,
+        "do_not_silently_merge_unrelated_sellers": true
+      }
+    },
+    {
+      "rule_key": "vat.only_jurisdiction_vat_is_reclaimable",
+      "category": "vat",
+      "module": "VatRules",
+      "description": "Book reclaimable input VAT only when the invoice shows a VAT number for the customer's VAT jurisdiction. An invoice that charges another country's VAT is entered at 0% VAT; the gross amount still goes to the expense nominal.",
+      "parameters": {
+        "reclaim_only_if_invoice_shows_jurisdiction_vat_number": true,
+        "foreign_vat_rate_to_book": 0,
+        "foreign_vat_gross_to": "expense_nominal",
+        "jurisdiction_source": "customer_settings.vat_jurisdiction"
+      }
+    },
+    {
+      "rule_key": "vat.reverse_charge_or_non_uk_supplier_zero",
+      "category": "vat",
+      "module": "VatRules",
+      "description": "Reverse-charge and other non-jurisdiction supplier invoices are typically booked at 0% VAT on the purchase invoice (the customer accounts for reverse charge separately if required). Do not book foreign VAT as input VAT.",
+      "parameters": {
+        "default_rate_for_reverse_charge": 0,
+        "default_rate_for_non_jurisdiction_supplier": 0
+      }
+    },
+    {
+      "rule_key": "vat.standard_rate_inclusive_split",
+      "category": "vat",
+      "module": "VatRules",
+      "description": "When an invoice shows inclusive VAT at the jurisdiction standard rate, split the gross into net plus VAT at that rate and copy a prior precedent for the same supplier where one exists.",
+      "parameters": {
+        "standard_rate": "customer_settings.standard_vat_rate",
+        "inclusive_split": true,
+        "copy_precedent_if_available": true
+      }
+    },
+    {
+      "rule_key": "vat.zero_rated_or_exempt_categories",
+      "category": "vat",
+      "module": "VatRules",
+      "description": "Some purchases are booked at 0% even when the supplier is domestic: for example many flights (or travel booked under a special scheme), insurance, vehicle tax, statutory filing fees, bank charges, and rent, following precedents. Do not invent a VAT charge when the document shows none.",
+      "parameters": {
+        "default_unverified_rate": "do_not_guess",
+        "zero_vat_precedents": "customer_overlay"
+      }
+    },
+    {
+      "rule_key": "vat.mixed_rates_on_one_invoice",
+      "category": "vat",
+      "module": "VatRules",
+      "description": "An invoice may contain mixed VAT rates. Book each line at the rate shown; do not apply a single rate to the whole document.",
+      "parameters": {
+        "split_by_line": true
+      }
+    },
+    {
+      "rule_key": "vat.credit_note_follows_original_if_reclaimable",
+      "category": "vat",
+      "module": "VatRules",
+      "description": "On a purchase credit note, apply reclaimable VAT only if the original invoice or receipt clearly shows jurisdiction VAT (a VAT number or a VAT line) AND the original books receipt carried VAT. Otherwise book the credit at 0%. If the original charged VAT, the credit uses the same rate and net/VAT split. Use the same supplier and nominal as the original.",
+      "parameters": {
+        "require_original_shows_vat": true,
+        "require_original_books_receipt_carried_vat": true,
+        "else_rate": 0,
+        "same_supplier_and_nominal_as_original": true,
+        "same_rate_and_split_if_vat_applies": true
+      }
+    },
+    {
+      "rule_key": "vat.never_guess",
+      "category": "vat",
+      "module": "VatRules",
+      "description": "Never guess a VAT treatment. If it is not established by the invoice, a clear precedent, or the user, leave the item outstanding.",
+      "parameters": {
+        "guess": false
+      }
+    },
+    {
+      "rule_key": "fx.receipt.book_at_bank_rate_and_pay_in_full",
+      "category": "fx",
+      "module": "KashFlowInvoiceMapper",
+      "description": "Current rule: a foreign-currency purchase receipt must be booked so that its home-currency total equals the actual bank amount. Exchange rate = foreign total divided by home-currency bank amount (foreign units per 1 home unit). Then pay the bank amount as a plain electronic payment so the receipt is fully paid with no remainder. Never use the books' 'Settle receipt' action for FX differences, never add currency-fluctuation payment lines, and never create companion forex gain/loss receipts. Check every new foreign receipt before paying it; if it wrongly holds the foreign figure as home currency, correct the receipt first (this is an intake or posting error).",
+      "parameters": {
+        "rate_formula": "foreign_total / home_bank_amount",
+        "rate_unit": "foreign_units_per_one_home",
+        "rate_decimal_places": 4,
+        "line_amounts_must_equal_bank_home_total": true,
+        "pay_bank_amount": true,
+        "must_end_fully_paid": true,
+        "forbid_settle_for_fx": true,
+        "forbid_currency_fluctuation_lines": true,
+        "forbid_forex_companion_receipts": true,
+        "verify_before_paying": true
+      },
+      "edge_cases": [
+        "If the connector converts document-currency amounts itself, pass foreign amounts plus the rate; do not pre-convert to home currency or the amount will be divided twice.",
+        "Reciprocal rates (home per foreign) that come out below 1 for currencies usually quoted above 1 should be rejected as inverted."
+      ]
+    },
+    {
+      "rule_key": "fx.historical.fluctuation_pattern_do_not_use",
+      "category": "fx",
+      "module": "KashFlowInvoiceMapper",
+      "description": "An older house pattern posted the bank amount, plus a currency-fluctuation payment line, plus a companion receipt on a forex gain/loss nominal. That pattern is history only. It must not be used for new payments, because fluctuation lines can appear as extra money-out on the live bank feed.",
+      "parameters": {
+        "status": "historical_do_not_use"
+      }
+    },
+    {
+      "rule_key": "fx.connector.pass_document_currency_plus_rate",
+      "category": "fx",
+      "module": "KashFlowInvoiceMapper",
+      "description": "When the accounting connector converts foreign receipts itself, callers must pass line and header amounts in the document currency together with an exchange rate as foreign units per 1 home unit. Do not pre-convert amounts to home currency.",
+      "parameters": {
+        "amounts_in": "document_currency",
+        "exchange_rate_required_for_non_home": true,
+        "exchange_rate_unit": "foreign_per_one_home",
+        "dry_run_first": true,
+        "verify_home_total_equals_bank": true
+      }
+    },
+    {
+      "rule_key": "payment.method.default_electronic",
+      "category": "payment",
+      "module": "KashFlowInvoiceMapper",
+      "description": "Use the customer's default electronic payment method for almost all company bank and card purchase payments, including direct debits, and whenever in doubt. Do not pick historical special methods (for example an old card method or an 'other/fluctuation' method) unless a current precedent says otherwise.",
+      "parameters": {
+        "default_method": "customer_settings.default_payment_method",
+        "applies_to_cards_and_direct_debits": true,
+        "use_when_in_doubt": true
+      }
+    },
+    {
+      "rule_key": "payment.amount_and_account_follow_the_bank",
+      "category": "payment",
+      "module": "KashFlowInvoiceMapper",
+      "description": "Payment amount equals the bank amount. The books bank account is the account the money left (or arrived in, for a refund).",
+      "parameters": {
+        "amount": "bank_amount",
+        "account": "source_or_destination_bank",
+        "banks": "customer_overlay"
+      }
+    },
+    {
+      "rule_key": "payment.note.identifies_statement",
+      "category": "payment",
+      "module": "KashFlowInvoiceMapper",
+      "description": "The payment note should identify the bank, the statement date, and that the line was auto-reconciled (or the user-approved reason, such as a personal card).",
+      "parameters": {
+        "include": [
+          "bank_label",
+          "statement_date",
+          "auto_reconciled_or_reason"
+        ]
+      }
+    },
+    {
+      "rule_key": "payment.rounding.leave_for_user",
+      "category": "payment",
+      "module": "KashFlowInvoiceMapper",
+      "description": "Leave penny rounding differences for the user to settle. Do not use a write-off tool unless the user names an expense nominal. Refuse tools that can only post the pennies against a bank-account code rather than an expense nominal.",
+      "parameters": {
+        "auto_write_off": false,
+        "require_user_named_expense_nominal": true,
+        "reject_write_off_to_bank_account_code": true
+      }
+    },
+    {
+      "rule_key": "payment.credit_note.negative_pay_amount",
+      "category": "credit_notes",
+      "module": "KashFlowInvoiceMapper",
+      "description": "Allocate a bank refund to a purchase credit note with a negative payment amount. That should post as money-in on the bank reconciliation. Do not post a positive payment against a credit note. Date is the statement settlement date; bank is the account the money arrived in. Zero amounts are rejected. Dry-run first. Card refunds sometimes never appear as unmatched lines on the books' bank feed even when they are on the live bank statement — still match from the live statement.",
+      "parameters": {
+        "sign": "negative",
+        "posts_as": "money_in",
+        "forbid_positive_against_credit_note": true,
+        "reject_zero": true,
+        "dry_run_first": true,
+        "date": "statement_settled_date",
+        "account": "bank_money_arrived_in",
+        "live_statement_overrides_missing_feed_line": true
+      }
+    },
+    {
+      "rule_key": "credit_note.post_as_negative_rate_receipt",
+      "category": "credit_notes",
+      "module": "KashFlowInvoiceMapper",
+      "description": "If the accounting API has no dedicated purchase-credit-note operation, post a new receipt with quantity 1 and a negative unit rate, using the same supplier and nominal as the original invoice, and the VAT treatment from vat.credit_note_follows_original_if_reclaimable. Do not edit, unpay or delete the original receipt.",
+      "parameters": {
+        "quantity": 1,
+        "rate_sign": "negative",
+        "same_supplier_and_nominal": true,
+        "do_not_modify_original": true
+      }
+    },
+    {
+      "rule_key": "credit_note.ignore_if_never_on_company_books",
+      "category": "credit_notes",
+      "module": "KashFlowInvoiceMapper",
+      "description": "If a refunded item never hit a company account and has no purchase receipt, ignore the refund; do not create a credit note.",
+      "parameters": {
+        "ignore_when_no_company_payment_and_no_receipt": true
+      }
+    },
+    {
+      "rule_key": "credit_note.partial_leaves_genuine_costs_on_original",
+      "category": "credit_notes",
+      "module": "KashFlowInvoiceMapper",
+      "description": "A partial refund is a separate credit note for the refunded amount. Unrecovered costs on the original invoice (for example return postage) stay on the original.",
+      "parameters": {
+        "keep_unrecovered_costs_on_original": true
+      }
+    },
+    {
+      "rule_key": "invoice.nominal.copy_precedent_or_ask",
+      "category": "kashflow_mapping",
+      "module": "KashFlowInvoiceMapper",
+      "description": "Copy the nominal code from earlier months of the same kind of purchase. If there is no clear precedent, do not guess. Nominal selection tables are customer data.",
+      "parameters": {
+        "strategy": "copy_precedent_else_ask",
+        "nominals": "customer_overlay"
+      }
+    },
+    {
+      "rule_key": "invoice.tax_authority_vat_is_bank_transaction_not_purchase",
+      "category": "kashflow_mapping",
+      "module": "KashFlowInvoiceMapper",
+      "description": "Payments to or refunds from the tax authority for VAT are not purchase invoices and must not be queued in receipt intake. Post them as bank transactions on the account they went through, coded to VAT control, with no VAT on the bank line and no supplier. Date is the statement settlement date. Before posting, check the bank search and the VAT-control ledger so the line is not already there. Quarter-end VAT-return journals on VAT control are not a substitute for the bank line. The net of the input and output VAT journals should equal the bank amount.",
+      "parameters": {
+        "not_a_purchase_invoice": true,
+        "do_not_queue_in_intake": true,
+        "post_as": "bank_transaction",
+        "nominal_role": "vat_control",
+        "vatable": false,
+        "vat_rate": 0,
+        "vat_amount": 0,
+        "no_supplier_or_customer": true,
+        "date": "statement_settled_date",
+        "dedupe_against_bank_and_ledger": true,
+        "journals_are_not_the_bank_line": true
+      }
+    },
+    {
+      "rule_key": "dupe.before_post.confirm_unpaid_and_no_existing_bank_line",
+      "category": "duplicates",
+      "module": "DuplicateDetector",
+      "description": "Before posting a payment, confirm the receipt is unpaid or only part-paid, and that a bank-transaction search does not already have the same amount on that bank around that date. A second post would double it.",
+      "parameters": {
+        "receipt_must_be_unpaid_or_part_paid": true,
+        "search_same_amount_on_same_bank_around_date": true
+      }
+    },
+    {
+      "rule_key": "dupe.unpaid_copy_of_paid_receipt",
+      "category": "duplicates",
+      "module": "DuplicateDetector",
+      "description": "An unpaid receipt that copies a paid original (same supplier, reference, amount and date, or a clearly identical document) is a duplicate. The original stays. Delete the unpaid copy only when the user specifically asks, after confirming it has no payments.",
+      "parameters": {
+        "match_on": [
+          "supplier",
+          "reference",
+          "amount",
+          "date"
+        ],
+        "keep_paid_original": true,
+        "delete_unpaid_copy_only_with_user_request": true,
+        "require_no_payments_on_copy": true
+      }
+    },
+    {
+      "rule_key": "dupe.intake_resubmit_replaces_previous_item",
+      "category": "duplicates",
+      "module": "DuplicateDetector",
+      "description": "If a replacement document is submitted to the intake queue for the same purchase, remove the previous inbox item first so two versions are not approved.",
+      "parameters": {
+        "remove_previous_inbox_item_before_resubmit": true
+      }
+    },
+    {
+      "rule_key": "dupe.intake_does_not_post_to_books",
+      "category": "duplicates",
+      "module": "DuplicateDetector",
+      "description": "The intake queue OCRs and holds invoices for review; it does not post to the books. A submitted invoice still counts as pending until it appears as a purchase receipt. Only then may a payment be posted.",
+      "parameters": {
+        "intake_posts_to_books": false,
+        "pending_until_receipt_exists": true,
+        "pay_only_after_receipt_exists": true
+      }
+    },
+    {
+      "rule_key": "invoice.search_email_first_then_supplier_site",
+      "category": "invoice_sourcing",
+      "module": "EmailInvoiceFinder",
+      "description": "Look in the customer's configured invoice mailboxes first, including Spam. If there is no official invoice, use the supplier site. Never email or message a supplier to ask for an invoice, except by using a documented self-serve request form on the supplier's own site. Prefer a real VAT invoice over an order confirmation, payment receipt or proforma. If only a lesser document exists, flag it clearly (for example EMAIL RECEIPT, BOOKING CONFIRMATION, or PROFORMA). The user may accept a flagged document when no VAT invoice exists.",
+      "parameters": {
+        "search_order": [
+          "configured_mailboxes",
+          "spam",
+          "supplier_site"
+        ],
+        "never_contact_supplier_by_email": true,
+        "self_serve_request_forms_allowed": true,
+        "prefer_official_vat_invoice": true,
+        "flag_lesser_documents": true,
+        "user_may_accept_flagged_document": true
+      }
+    },
+    {
+      "rule_key": "invoice.email.sender_patterns",
+      "category": "invoice_sourcing",
+      "module": "EmailInvoiceFinder",
+      "description": "Invoice and credit-note emails are found by per-supplier sender, subject and attachment rules held in the customer overlay. Some suppliers attach a PDF; others send HTML that must be rendered to PDF and flagged.",
+      "parameters": {
+        "lookup_table": "customer_overlay",
+        "html_may_need_render_to_pdf": true
+      }
+    },
+    {
+      "rule_key": "invoice.merge_supporting_documents_when_intake_is_single_file",
+      "category": "invoice_sourcing",
+      "module": "EmailInvoiceFinder",
+      "description": "When a tax invoice and a payment receipt are both needed as evidence, and the intake system accepts only a single file, merge them into one PDF with the tax invoice first.",
+      "parameters": {
+        "merge_order": [
+          "tax_invoice",
+          "payment_evidence"
+        ],
+        "reason": "intake_accepts_single_file"
+      }
+    },
+    {
+      "rule_key": "invoice.subscriptions.copy_prior_cadence",
+      "category": "invoice_sourcing",
+      "module": "EmailInvoiceFinder",
+      "description": "Recurring suppliers often have a typical payment day and invoice source. Use the prior month's nominal and VAT treatment; still match the payment to the actual statement date, which may differ from the invoice date.",
+      "parameters": {
+        "copy_prior_nominal_and_vat": true,
+        "payment_date_is_still_statement_date": true,
+        "cadences": "customer_overlay"
+      }
+    },
+    {
+      "rule_key": "bank_transfer.post_one_leg_only",
+      "category": "bank_transfers",
+      "module": "ReconciliationWorkflow",
+      "description": "Post an inter-account transfer once, on the source account, typed to the destination account's nominal. The books should then show the same line on the destination feed. Do not also insert a second leg. Check both feeds for the same amount within the transfer date window first. Date is the day money left the source.",
+      "parameters": {
+        "post_once_on_source": true,
+        "destination_type": "destination_nominal",
+        "forbid_second_leg": true,
+        "date": "day_money_left_source",
+        "dedupe_window_rule": "matching.date_window.bank_transfer"
+      }
+    },
+    {
+      "rule_key": "bank_transfer.owners_loan_only_on_clear_precedent",
+      "category": "bank_transfers",
+      "module": "ReconciliationWorkflow",
+      "description": "If a movement looks like a transfer but has no match on the other company bank, it is probably the directors' loan or owner-current account. Only post when the payee or reference matches a clear precedent. Never guess a different nominal. Leave personal items already coded to that account as they are.",
+      "parameters": {
+        "account_role": "directors_loan_or_owner_current",
+        "require_clear_precedent": true,
+        "never_guess_a_different_nominal": true,
+        "leave_already_coded_personal_items": true,
+        "precedents": "customer_overlay"
+      }
+    },
+    {
+      "rule_key": "workflow.add_only_unless_user_names_entries",
+      "category": "workflow",
+      "module": "ReconciliationWorkflow",
+      "description": "Only add records by default. Delete, reverse or edit an existing books record only when the user specifically asks, naming the entries, or to undo a mistake the agent made. Never change anything on the live bank itself.",
+      "parameters": {
+        "default_mode": "add_only",
+        "delete_or_edit_requires": [
+          "user_names_entries",
+          "undo_own_mistake"
+        ],
+        "never_mutate_live_bank": true
+      }
+    },
+    {
+      "rule_key": "workflow.pay_only_after_receipt_exists",
+      "category": "workflow",
+      "module": "ReconciliationWorkflow",
+      "description": "Match each settled outgoing payment to a receipt (or confirmed group). Fetch any missing invoice, queue it in intake, and only post a payment once the receipt exists in the books.",
+      "parameters": {
+        "pay_only_after_receipt_exists": true,
+        "queue_missing_invoices_first": true
+      }
+    },
+    {
+      "rule_key": "workflow.work_forward_from_last_reconciled_point",
+      "category": "workflow",
+      "module": "ReconciliationWorkflow",
+      "description": "Read the last reconciled point and the open list, then work forward from there only. Pull bank transactions in bounded pages (for example month by month) so nothing is missed.",
+      "parameters": {
+        "direction": "forward_only",
+        "page_bank_feeds": true
+      }
+    },
+    {
+      "rule_key": "workflow.report_counts_and_cap_outstanding",
+      "category": "workflow",
+      "module": "ReconciliationWorkflow",
+      "description": "Lead with counts (matched, invoices fetched and submitted, still outstanding). List a small capped number of outstanding items, each with date, amount, payee and why it is stuck, then show that the list is truncated when there are more. A scheduled run stays quiet if everything matched and nothing is outstanding. Amounts in the home currency. Foreign receipts found holding the foreign figure as home currency must be reported.",
+      "parameters": {
+        "lead_with_counts": true,
+        "outstanding_cap": 5,
+        "truncation_suffix": "[cap of N]",
+        "quiet_if_clean_on_scheduled_run": true,
+        "report_fx_misbooked_as_home": true
+      }
+    },
+    {
+      "rule_key": "workflow.fx_verify_before_pay",
+      "category": "workflow",
+      "module": "ReconciliationWorkflow",
+      "description": "Before paying a foreign-currency receipt, verify it is booked at the bank rate (see fx.receipt.book_at_bank_rate_and_pay_in_full). Correct it first if it holds the foreign figure as home currency.",
+      "parameters": {
+        "verify_before_pay": true,
+        "correct_misbooked_receipts_first": true
+      }
+    },
+    {
+      "rule_key": "kashflow.tools.receipt_payment_list_errors_when_empty",
+      "category": "workflow",
+      "module": "ReconciliationWorkflow",
+      "description": "A payment-list tool may error on receipts that have no payments. Use the receipt-get that returns paid and amountPaid instead of treating that error as a failure.",
+      "parameters": {
+        "prefer_receipt_get_for_payment_state": true
+      }
+    },
+    {
+      "rule_key": "kashflow.tools.attachments_need_configured_storage",
+      "category": "workflow",
+      "module": "ReconciliationWorkflow",
+      "description": "File-attachment tools may need the accounting package's document storage to be configured, and can fail even when metadata is created. Do not use them until storage is known to work.",
+      "parameters": {
+        "attachments_enabled": false
+      }
+    }
+  ]
+}

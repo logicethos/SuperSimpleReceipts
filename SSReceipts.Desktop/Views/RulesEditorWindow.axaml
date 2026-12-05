@@ -1,0 +1,101 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:SSReceipts.Desktop.ViewModels"
+        x:Class="SSReceipts.Desktop.Views.RulesEditorWindow"
+        x:DataType="vm:RulesEditorViewModel"
+        Title="Reconciliation rules"
+        Width="1100" Height="720"
+        MinWidth="860" MinHeight="520"
+        Background="#F8FAFC"
+        FontFamily="Inter"
+        FontSize="12.5"
+        WindowStartupLocation="CenterOwner">
+  <Window.Styles>
+    <Style Selector="TextBox">
+      <Setter Property="CornerRadius" Value="2" />
+      <Setter Property="Padding" Value="6,3" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="MinHeight" Value="24" />
+    </Style>
+    <Style Selector="Button.compact">
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Height" Value="24" />
+    </Style>
+  </Window.Styles>
+  <DockPanel Margin="12">
+    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8">
+      <TextBox Width="220" PlaceholderText="Search" Text="{Binding Search}" />
+      <ComboBox Width="180" ItemsSource="{Binding Modules}" SelectedItem="{Binding ModuleFilter}" />
+      <Button Classes="compact" Content="Add" Click="Add" />
+      <Button Classes="quiet" Content="Duplicate" Click="Duplicate" />
+      <Button Classes="quiet" Content="Delete" Click="Delete" />
+      <Button Classes="quiet" Content="Enable/Disable" Click="Toggle" />
+      <Button Classes="quiet" Content="Import" Click="Import" />
+      <Button Classes="quiet" Content="Export merged" Click="ExportMerged" />
+      <Button Classes="quiet" Content="Export overlay" Click="ExportOverlay" />
+    </StackPanel>
+    <Border DockPanel.Dock="Bottom" Margin="0,8,0,0" Padding="0,8,0,0" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0">
+      <Grid ColumnDefinitions="*,Auto,Auto">
+        <TextBlock Text="{Binding Message}" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#64748B" FontSize="12" />
+        <Button Grid.Column="1" Classes="compact" Content="Save" Click="Save" Margin="8,0,0,0" />
+        <Button Grid.Column="2" Classes="quiet" Content="Cancel" Click="Cancel" Margin="8,0,0,0" />
+      </Grid>
+    </Border>
+    <Grid ColumnDefinitions="*,320">
+      <DataGrid ItemsSource="{Binding Filtered}" SelectedItem="{Binding Selected}" AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="True" GridLinesVisibility="Horizontal" FontSize="12">
+        <DataGrid.Columns>
+          <DataGridTextColumn Header="Id / name" Binding="{Binding RuleKey}" Width="2*" />
+          <DataGridTextColumn Header="Module" Binding="{Binding Module}" Width="*" />
+          <DataGridTextColumn Header="Match pattern" Binding="{Binding MatchPattern}" Width="*" />
+          <DataGridTextColumn Header="KashFlow / supplier" Binding="{Binding KashFlowAndSupplier}" Width="*" />
+          <DataGridTextColumn Header="VAT" Binding="{Binding VatRate}" Width="80" />
+          <DataGridTextColumn Header="Mode" Binding="{Binding Mode}" Width="80" />
+          <DataGridTextColumn Header="Enabled" Binding="{Binding EnabledText}" Width="70" />
+        </DataGrid.Columns>
+      </DataGrid>
+      <DockPanel Grid.Column="1" Margin="12,0,0,0">
+        <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#E2E8F0" BorderThickness="1" Padding="8" Margin="0,8,0,0" Height="180">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Top" Classes="kicker" Text="VERSION HISTORY" Margin="0,0,0,6" />
+            <ScrollViewer>
+              <ItemsControl ItemsSource="{Binding History}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:RuleHistoryRow">
+                    <Grid ColumnDefinitions="*,Auto" Margin="0,2">
+                      <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" FontSize="11" />
+                      <Button Grid.Column="1" Classes="quiet" Content="Revert" Click="Revert" Margin="6,0,0,0" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+        <ScrollViewer>
+          <StackPanel Spacing="6" DataContext="{Binding Selected}" x:DataType="vm:RuleEditRow">
+            <TextBlock Classes="kicker" Text="RULE" />
+            <TextBlock Text="Id" FontSize="11" Foreground="#64748B" />
+            <TextBox Text="{Binding RuleKey}" />
+            <TextBlock Text="Category" FontSize="11" Foreground="#64748B" />
+            <TextBox Text="{Binding Category}" />
+            <TextBlock Text="Module" FontSize="11" Foreground="#64748B" />
+            <TextBox Text="{Binding Module}" />
+            <TextBlock Text="Match pattern" FontSize="11" Foreground="#64748B" />
+            <TextBox Text="{Binding MatchPattern}" />
+            <TextBlock Text="KashFlow code" FontSize="11" Foreground="#64748B" />
+            <TextBox Text="{Binding KashFlowCode}" />
+            <TextBlock Text="Supplier" FontSize="11" Foreground="#64748B" />
+            <TextBox Text="{Binding Supplier}" />
+            <TextBlock Text="VAT" FontSize="11" Foreground="#64748B" />
+            <TextBox Text="{Binding VatRate}" />
+            <TextBlock Text="Mode" FontSize="11" Foreground="#64748B" />
+            <ComboBox x:Name="ModeBox" SelectedItem="{Binding Mode}" />
+            <CheckBox Content="Enabled" IsChecked="{Binding Enabled}" />
+            <TextBlock Text="Description" FontSize="11" Foreground="#64748B" />
+            <TextBox Text="{Binding Description}" AcceptsReturn="True" Height="72" />
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
+    </Grid>
+  </DockPanel>
+</Window>

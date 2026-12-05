@@ -166,3 +166,32 @@ Build and deploy this API against that library in one step. Merging pull request
 ## Updating an existing database
 
 Startup adds `inbox_items.instructions` with `ALTER TABLE` when that column is missing, and creates `app_config` when that table is missing. It does not delete or rebuild `kashflow_learning.db`. Restart the API after updating the code. The UI is the React build in `SuperSimpleReceipts.Api/wwwroot`; rebuild `frontend` into that folder when serving the app from the API. A webhook URL saved with `set_webhook` is read on each delivery, so changing it does not require a restart.
+
+## Desktop app
+
+The Avalonia app is `SSReceipts.Desktop` (assembly name `SSReceipts`). It targets .NET 11. The existing API and tests stay on .NET 10.
+
+```bash
+dotnet run --project SSReceipts.Desktop
+```
+
+Sign in with a Cursor user or service-account API key (Dashboard → API Keys). Team Admin keys are not supported. The key is stored in the OS credential store. `CURSOR_API_KEY` is also read and is not copied into that store.
+
+The assistant talks to Cursor through the pinned SDK bridge (`cursor-sdk-bridge` 1.5.2). Fetch the binaries with `SSReceipts.Desktop/publish/fetch-bridge.sh`. A blank model id uses Cursor Auto: the catalog entry whose id is `default` or `auto`, or whose display name is Auto. If Auto is not in the catalog, the first listed model is used. Set a model id in Sign in, or `SSRECEIPTS_MODEL`, to override that.
+
+`SSRECEIPTS_AGENT_TRANSPORT=http` and `SSRECEIPTS_AGENT_URL` select the alternate Agent SDK HTTP client instead of the bridge. Without a key, or without the bridge binary, the Assistant tab uses the stub client.
+
+The 57 anonymised reconciliation defaults are seeded from `SSReceipts.Core/Data/Seed/ssreceipts-rules-defaults.json`. Customer overlays are not shipped. Import one with:
+
+```bash
+dotnet run --project SSReceipts.Desktop -- --import-overlay path/to/overlay.json --customer local
+```
+
+`extend` merges parameters and the overlay wins. `data` fills a default parameter whose value is `customer_overlay`. Files named `ssreceipts-rules-overlay-*.json` are gitignored.
+
+Settings has Reconciliation rules. The dialog edits the merged book (defaults plus the customer overlay). Save appends a new customer version and does not change shipped defaults. Import and export use the rules JSON format. Export a customer overlay as `ssreceipts-rules-overlay-*.json` so it stays gitignored. The Assistant can list and read rules. Add, edit, disable, and delete are proposals: the chat shows a before/after card, and Approve writes a customer version marked as coming from the assistant. Reject writes nothing.
+
+The main window keeps Assistant and Receipts, and adds To Reconcile plus one tab per connected bank feed. Those tabs sit in a compact strip under the title bar: 12.5px type, 28px high, with a thin indigo underline on the selected tab. Feeds are `IBankFeed` rows in the local SQLite database. With no live feed configured, the app seeds sample Starling and Revolut Business tabs. Each feed is a sortable, searchable grid (date, payee, description, amount, currency, status, linked receipt) with a column chooser and a status bar for last sync, unmatched count, and balance. `+ Add feed` stores another sample feed. To Reconcile lists bank lines with no purchase invoice beside invoices with no payment. TransactionMatcher suggestions have Approve and Reject. Approve writes the link in SQLite only. It does not call KashFlow. Reject hides the suggestion for the session and writes nothing.
+
+Publish self-contained builds with `SSReceipts.Desktop/publish/publish-all.sh` (or `publish-all.ps1` on Windows). The database file is created on first run under `%APPDATA%\SSReceipts` (Windows), `~/Library/Application Support/SSReceipts` (macOS), or `$XDG_DATA_HOME/SSReceipts` / `~/.local/share/SSReceipts` (Linux). It is not inside the executable. macOS output is wrapped as `SSReceipts.app`.
+

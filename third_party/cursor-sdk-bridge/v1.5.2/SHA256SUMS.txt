@@ -1,0 +1,5 @@
+97bb6e8d6cf13b3c6d920c9f1806f4a8c4f42091a86bd5e83df7d774f0f6a7f9  cursor-sdk-bridge-standalone-darwin-arm64.tar.gz
+61bcfbc691cfed16c502bb69025b6695449d113beac3aa9b331e50e3834a9e05  cursor-sdk-bridge-standalone-darwin-x64.tar.gz
+5c397a4417c95da110c6804d732cf428f658873944f8f3ff32534a306b752080  cursor-sdk-bridge-standalone-linux-arm64.tar.gz
+faa22a702bf60a7a343325d8e25dfb8f4b67d25b2a4044d3abf77a8b7db5db91  cursor-sdk-bridge-standalone-linux-x64.tar.gz
+e7a1450222a245fdcd61f1bf05c4c4db15f21527f1befddec92d9c3ede76080e  cursor-sdk-bridge-standalone-win32-x64.tar.gz

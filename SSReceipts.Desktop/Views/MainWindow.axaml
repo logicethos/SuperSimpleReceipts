@@ -1,0 +1,260 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:SSReceipts.Desktop.ViewModels"
+        x:Class="SSReceipts.Desktop.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="Super Simple Receipts"
+        Width="1280" Height="840"
+        Background="#F8FAFC"
+        FontFamily="Inter"
+        WindowStartupLocation="CenterScreen">
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Height="30" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="4,0,8,0">
+      <Grid ColumnDefinitions="*,Auto">
+        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+          <ItemsControl ItemsSource="{Binding Tabs}" VerticalAlignment="Bottom">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="0" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:WorkspaceTab">
+                <Button Classes.tab="True" Classes.active="{Binding IsSelected}" Content="{Binding Title}" Command="{Binding SelectCommand}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="8,0,0,0">
+          <TextBlock Text="{Binding Assistant.AuthLabel}" VerticalAlignment="Center" Foreground="#64748B" FontSize="12" />
+          <Button Classes="compact" Content="Sign in" Click="OpenSignIn" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <Grid>
+    <Grid IsVisible="{Binding ShowAssistant}" Margin="28">
+      <DockPanel>
+        <Border DockPanel.Dock="Bottom" Background="White" CornerRadius="24" Padding="12" Margin="0,16,0,0" BorderBrush="#E2E8F0" BorderThickness="1">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBox Watermark="Ask about a receipt, VAT, a match, or a rule" Text="{Binding Assistant.Draft}" AcceptsReturn="False" KeyDown="InputKeyDown" />
+            <Button Grid.Column="1" Classes="primary" Content="Send" Margin="12,0,0,0" Command="{Binding Assistant.SendCommand}" />
+          </Grid>
+        </Border>
+        <ScrollViewer x:Name="ChatScroll">
+          <ItemsControl ItemsSource="{Binding Assistant.Lines}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ChatLine">
+                <StackPanel Margin="0,0,0,14" MaxWidth="760" HorizontalAlignment="Left">
+                  <TextBlock Classes="kicker" Text="{Binding Role}" />
+                  <Border Classes="proposal" IsVisible="{Binding IsApproval}" Margin="0,6,0,0">
+                    <StackPanel Spacing="8">
+                      <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="12.5" Foreground="#78350F" />
+                      <Grid ColumnDefinitions="*,*" IsVisible="{Binding IsDiff}">
+                        <StackPanel Margin="0,0,8,0">
+                          <TextBlock Classes="kicker" Text="BEFORE" />
+                          <TextBlock Text="{Binding Before}" TextWrapping="Wrap" FontSize="12" Foreground="#0F172A" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1">
+                          <TextBlock Classes="kicker" Text="AFTER" />
+                          <TextBlock Text="{Binding After}" TextWrapping="Wrap" FontSize="12" Foreground="#0F172A" />
+                        </StackPanel>
+                      </Grid>
+                      <TextBlock Text="{Binding State}" IsVisible="{Binding !ShowActions}" Foreground="#92400E" FontSize="12" />
+                      <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding ShowActions}">
+                        <Button Classes="compact" Content="Approve" Command="{Binding ApproveCommand}" />
+                        <Button Classes="quiet" Content="{Binding DenyLabel}" Command="{Binding DenyCommand}" />
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+                  <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontSize="16" Foreground="#0F172A" Margin="0,4,0,0" IsVisible="{Binding !IsApproval}" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </DockPanel>
+    </Grid>
+
+    <StackPanel IsVisible="{Binding ShowSettings}" Margin="24" Spacing="10" HorizontalAlignment="Left">
+      <TextBlock Classes="kicker" Text="SETTINGS" Foreground="#4F46E5" />
+      <TextBlock Text="Customer" FontSize="12" Foreground="#64748B" />
+      <TextBlock Text="{Binding Services.Settings.CustomerId}" FontSize="13" FontWeight="SemiBold" />
+      <TextBlock TextWrapping="Wrap" MaxWidth="420" FontSize="12" Foreground="#64748B" Text="Reconciliation rules are stored for this customer. Edits become a new version in the customer layer. Shipped defaults stay unchanged." />
+      <Button Classes="compact" Content="Reconciliation rules…" Click="OpenRules" HorizontalAlignment="Left" />
+    </StackPanel>
+
+    <DockPanel IsVisible="{Binding ShowReceipts}" Margin="0">
+      <Border DockPanel.Dock="Top" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="28,18">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,12">
+            <TextBlock Classes="kicker" Text="INBOX QUEUE" VerticalAlignment="Center" />
+            <Button Classes="quiet" Content="Sync" Command="{Binding Receipts.RefreshCommand}" Margin="16,0,0,0" />
+            <TextBlock Text="{Binding Receipts.Status}" Margin="16,0,0,0" VerticalAlignment="Center" Foreground="#94A3B8" />
+          </StackPanel>
+          <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <ListBox ItemsSource="{Binding Receipts.Rows}" SelectedItem="{Binding Receipts.Selected}" Background="Transparent" BorderThickness="0">
+              <ListBox.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="16" />
+                </ItemsPanelTemplate>
+              </ListBox.ItemsPanel>
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:ReceiptRow">
+                  <Border Classes="card" Width="280" Padding="16">
+                    <StackPanel>
+                      <TextBlock Text="{Binding Title}" FontWeight="ExtraBold" FontSize="15" Foreground="#0F172A" />
+                      <TextBlock Text="{Binding Subtitle}" Foreground="#94A3B8" FontSize="11" FontWeight="Bold" Margin="0,6,0,0" />
+                      <TextBlock Text="{Binding Amount}" Foreground="#4F46E5" FontWeight="Black" FontSize="18" Margin="0,8,0,0" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+      <Grid ColumnDefinitions="*,*">
+        <Border Background="#E2E8F0" Padding="24">
+          <Border Background="White" CornerRadius="16" ClipToBounds="True">
+            <Image Source="{Binding Receipts.Preview}" Stretch="Uniform" />
+          </Border>
+        </Border>
+        <ScrollViewer Grid.Column="1" Background="White" Padding="36,28">
+          <StackPanel Spacing="16">
+            <TextBlock Classes="kicker" Text="IDENTIFIED SUPPLIER" Foreground="#4F46E5" />
+            <TextBlock Text="{Binding Receipts.Supplier}" FontSize="22" FontWeight="Black" />
+            <TextBlock Text="{Binding Receipts.Match}" FontWeight="Bold" Foreground="#0F172A" />
+            <TextBlock Text="{Binding Receipts.Instructions}" TextWrapping="Wrap" Foreground="#78350F" />
+            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
+              <StackPanel>
+                <TextBlock Classes="kicker" Text="INVOICE DATE" />
+                <TextBlock Text="{Binding Receipts.Date}" FontSize="18" FontWeight="Bold" />
+              </StackPanel>
+              <StackPanel Grid.Column="1">
+                <TextBlock Classes="kicker" Text="REFERENCE" />
+                <TextBlock Text="{Binding Receipts.Reference}" FontSize="18" FontWeight="Bold" />
+              </StackPanel>
+              <StackPanel Grid.Row="1" Margin="0,12,0,0">
+                <TextBlock Classes="kicker" Text="DESCRIPTION" />
+                <TextBlock Text="{Binding Receipts.Description}" FontSize="16" TextWrapping="Wrap" />
+              </StackPanel>
+            </Grid>
+            <Border Classes="amber">
+              <StackPanel Spacing="10">
+                <TextBlock Classes="kicker" Text="NET" Foreground="#B45309" />
+                <TextBox Text="{Binding Receipts.Net}" />
+                <TextBlock Classes="kicker" Text="VAT" Foreground="#B45309" />
+                <TextBox Text="{Binding Receipts.Vat}" />
+                <TextBlock Classes="kicker" Text="TOTAL" Foreground="#B45309" />
+                <TextBox Text="{Binding Receipts.Total}" />
+              </StackPanel>
+            </Border>
+            <TextBlock Text="{Binding Receipts.Findings}" TextWrapping="Wrap" />
+            <WrapPanel Orientation="Horizontal">
+              <Button Classes="primary" Content="Accept match" Command="{Binding Receipts.AcceptCommand}" Margin="0,0,8,8" />
+              <Button Classes="quiet" Content="Reject match" Command="{Binding Receipts.RejectCommand}" Margin="0,0,8,8" />
+              <Button Classes="primary" Content="Save totals" Command="{Binding Receipts.SaveTotalsCommand}" Margin="0,0,8,8" />
+              <Button Classes="primary" Content="Submit to KashFlow" Command="{Binding Receipts.SubmitCommand}" Margin="0,0,8,8" />
+              <Button Classes="danger" Content="Delete" Command="{Binding Receipts.DeleteCommand}" Margin="0,0,8,8" />
+            </WrapPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+    </DockPanel>
+
+    <Grid IsVisible="{Binding ShowReconcile}" Margin="24" RowDefinitions="Auto,*,Auto">
+      <TextBlock Classes="kicker" Text="TO RECONCILE" Foreground="#4F46E5" />
+      <Grid Grid.Row="1" ColumnDefinitions="*,*" Margin="0,12,0,0">
+        <DockPanel Margin="0,0,12,0">
+          <TextBlock DockPanel.Dock="Top" Classes="kicker" Text="BANK LINES WITHOUT A PURCHASE INVOICE" Margin="0,0,0,8" />
+          <ListBox ItemsSource="{Binding Reconcile.UnmatchedTransactions}">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:BankLine">
+                <StackPanel Margin="0,4">
+                  <TextBlock FontWeight="Bold" Text="{Binding Payee}" />
+                  <TextBlock Foreground="#64748B" Text="{Binding DateText}" />
+                  <TextBlock Text="{Binding AmountText}" />
+                  <TextBlock Text="{Binding Status}" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+        <DockPanel Grid.Column="1" Margin="12,0,0,0">
+          <TextBlock DockPanel.Dock="Top" Classes="kicker" Text="PURCHASE INVOICES WITHOUT A PAYMENT" Margin="0,0,0,8" />
+          <ListBox ItemsSource="{Binding Reconcile.UnpaidInvoices}" />
+        </DockPanel>
+      </Grid>
+      <Border Grid.Row="2" Classes="approval" Margin="0,12,0,0">
+        <StackPanel Spacing="8">
+          <TextBlock Text="{Binding Reconcile.Note}" TextWrapping="Wrap" />
+          <ItemsControl ItemsSource="{Binding Reconcile.Suggestions}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:SuggestionLine">
+                <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,6,0,0">
+                  <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Classes="primary" Content="Approve" Command="{Binding ApproveCommand}" Margin="8,0,0,0" />
+                  <Button Grid.Column="2" Classes="danger" Content="Reject" Command="{Binding RejectCommand}" Margin="8,0,0,0" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <DockPanel IsVisible="{Binding ShowFeed}" Margin="20">
+      <Border DockPanel.Dock="Top" Margin="0,0,0,12">
+        <Grid ColumnDefinitions="*,Auto,160,Auto" >
+          <TextBox PlaceholderText="Search payee, description, or receipt" Text="{Binding SelectedFeed.Search}" />
+          <ComboBox Grid.Column="1" Margin="12,0,0,0" Width="140" ItemsSource="{Binding SelectedFeed.StatusFilters}" SelectedItem="{Binding SelectedFeed.StatusFilter}" />
+          <ToggleButton Grid.Column="3" Classes="quiet" Content="Columns" IsChecked="{Binding ColumnChooserOpen, Mode=TwoWay}" />
+        </Grid>
+      </Border>
+      <Border DockPanel.Dock="Top" IsVisible="{Binding ColumnChooserOpen}" Background="White" CornerRadius="12" Padding="12" Margin="0,0,0,12" BorderBrush="#E2E8F0" BorderThickness="1">
+        <WrapPanel Orientation="Horizontal">
+          <CheckBox Content="Date" IsChecked="{Binding SelectedFeed.ShowDate}" Margin="0,0,12,0" />
+          <CheckBox Content="Payee" IsChecked="{Binding SelectedFeed.ShowPayee}" Margin="0,0,12,0" />
+          <CheckBox Content="Description" IsChecked="{Binding SelectedFeed.ShowDescription}" Margin="0,0,12,0" />
+          <CheckBox Content="Amount" IsChecked="{Binding SelectedFeed.ShowAmount}" Margin="0,0,12,0" />
+          <CheckBox Content="Currency" IsChecked="{Binding SelectedFeed.ShowCurrency}" Margin="0,0,12,0" />
+          <CheckBox Content="Status" IsChecked="{Binding SelectedFeed.ShowStatus}" Margin="0,0,12,0" />
+          <CheckBox Content="Linked receipt" IsChecked="{Binding SelectedFeed.ShowReceipt}" />
+        </WrapPanel>
+      </Border>
+      <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="8,10" Margin="0,12,0,0">
+        <StackPanel Orientation="Horizontal" Spacing="24">
+          <TextBlock Text="{Binding SelectedFeed.LastSync}" />
+          <TextBlock Text="{Binding SelectedFeed.UnmatchedText}" FontWeight="Bold" />
+          <TextBlock Text="{Binding SelectedFeed.BalanceText}" />
+        </StackPanel>
+      </Border>
+      <DataGrid x:Name="FeedGrid" ItemsSource="{Binding SelectedFeed.Rows}" AutoGenerateColumns="False" CanUserSortColumns="True" CanUserReorderColumns="True" GridLinesVisibility="Horizontal" IsReadOnly="True">
+        <DataGrid.Columns>
+          <DataGridTextColumn Header="Date" Binding="{Binding DateText}" />
+          <DataGridTextColumn Header="Payee / counterparty" Binding="{Binding Payee}" Width="*" />
+          <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="*" />
+          <DataGridTextColumn Header="Amount" Binding="{Binding AmountText}" />
+          <DataGridTextColumn Header="Currency" Binding="{Binding Currency}" />
+          <DataGridTextColumn Header="Status" Binding="{Binding Status}" />
+          <DataGridTextColumn Header="Linked receipt" Binding="{Binding LinkedReceipt}" />
+        </DataGrid.Columns>
+      </DataGrid>
+    </DockPanel>
+
+    <Border IsVisible="{Binding AddingFeed}" Margin="48" Background="White" CornerRadius="24" Padding="28" BorderBrush="#E2E8F0" BorderThickness="1" MaxWidth="480" HorizontalAlignment="Center" VerticalAlignment="Center">
+      <StackPanel Spacing="12">
+        <TextBlock Text="Add a bank feed" FontSize="22" FontWeight="Black" />
+        <TextBlock TextWrapping="Wrap" Foreground="#64748B" Text="No live bank is connected. This adds a sample feed stored in the local database." />
+        <TextBox PlaceholderText="Feed name, for example Starling" Text="{Binding NewFeedName}" />
+        <TextBox PlaceholderText="Currency" Text="{Binding NewFeedCurrency}" />
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Classes="primary" Content="Add feed" Command="{Binding ConfirmAddFeedCommand}" />
+          <Button Classes="quiet" Content="Cancel" Command="{Binding CancelAddFeedCommand}" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+    </Grid>
+  </DockPanel>
+</Window>

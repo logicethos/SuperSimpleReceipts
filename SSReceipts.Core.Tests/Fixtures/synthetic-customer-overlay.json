@@ -1,0 +1,36 @@
+{
+  "version": "1.0",
+  "layer": "customer_overlay",
+  "customer": "Fixture Trading",
+  "rules": [
+    {
+      "rule_key": "payment.date.use_statement_settled_date",
+      "category": "dates",
+      "module": "PaymentDateResolver",
+      "overlay_mode": "extend",
+      "parameters": { "timezone": "Europe/London" }
+    },
+    {
+      "rule_key": "supplier.alias.bank_descriptor_map",
+      "category": "supplier",
+      "module": "SupplierAliasResolver",
+      "overlay_mode": "data",
+      "parameters": {
+        "descriptors": [
+          { "pattern": "harbour cafe", "supplier_codes": ["HARB01"], "name": "Harbour Cafe" }
+        ]
+      }
+    },
+    {
+      "rule_key": "vat.only_jurisdiction_vat_is_reclaimable",
+      "category": "vat",
+      "module": "VatRules",
+      "overlay_mode": "extend",
+      "parameters": {
+        "vat_jurisdiction": "UK",
+        "accepted_vat_number_prefixes": ["GB", "UK"],
+        "standard_rate": 0.2
+      }
+    }
+  ]
+}
